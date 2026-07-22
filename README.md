@@ -183,7 +183,7 @@ electron/                     Windows 生命周期、原网页视图和安全 IP
 src/                          54px 控制条与本地控制中心
 ```
 
-构建要求 Node.js `>=22.12 <25` 和固定的 `pnpm@11.9.0`：
+构建要求 Node.js `>=22.13 <25` 和固定的 `pnpm@11.9.0`：
 
 ```powershell
 pnpm install --frozen-lockfile

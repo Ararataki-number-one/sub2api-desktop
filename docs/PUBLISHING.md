@@ -18,7 +18,7 @@ Version 0.5.0 is an unsigned test build. The maintainer repository is `https://g
 ## Prerequisites
 
 - A clean Windows build machine or ephemeral Windows CI runner.
-- Node.js `>=22.12 <25` and exactly `pnpm@11.9.0`, matching `package.json`.
+- Node.js `>=22.13 <25` and exactly `pnpm@11.9.0`, matching `package.json`.
 - A clean checkout of the release tag.
 - For signed releases, an Authenticode certificate from a publicly trusted provider or a configured trusted signing service.
 - GitHub permission to create a draft release and upload assets.

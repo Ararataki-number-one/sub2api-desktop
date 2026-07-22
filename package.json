@@ -5,7 +5,7 @@
   "description": "Lightweight unofficial Windows desktop manager for Sub2API in WSL",
   "author": "ZQY",
   "engines": {
-    "node": ">=22.12 <25",
+    "node": ">=22.13 <25",
     "pnpm": "11.9.0"
   },
   "packageManager": "pnpm@11.9.0",

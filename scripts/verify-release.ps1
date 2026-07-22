@@ -23,8 +23,8 @@ $arch = "x64"
 if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
   throw "package.json version must be stable SemVer: $version"
 }
-if ([string]$package.engines.node -ne ">=22.12 <25") {
-  throw "package.json engines.node must remain >=22.12 <25"
+if ([string]$package.engines.node -ne ">=22.13 <25") {
+  throw "package.json engines.node must remain >=22.13 <25"
 }
 if ([string]$package.packageManager -ne "pnpm@11.9.0") {
   throw "package.json packageManager must remain pnpm@11.9.0"
