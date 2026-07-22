@@ -48,13 +48,21 @@ jobs:
             throw "Release tag $env:GITHUB_REF_NAME does not match $expectedTag"
           }
           $tagRef = "refs/tags/$($env:GITHUB_REF_NAME)"
-          $tagType = (& git cat-file -t $tagRef).Trim()
+          # actions/checkout may materialize the triggering tag as a peeled commit ref.
+          # Fetch the remote tag object into an isolated namespace before inspecting it.
+          $verificationRef = "refs/sub2api-release-verification/$($env:GITHUB_REF_NAME)"
+          $fetchSpec = "+${tagRef}:${verificationRef}"
+          & git fetch --force --no-tags origin $fetchSpec
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to fetch the exact remote release tag object"
+          }
+          $tagType = (& git cat-file -t $verificationRef).Trim()
           if ($LASTEXITCODE -ne 0 -or $tagType -ne "tag") {
             throw "Release tag $env:GITHUB_REF_NAME must be an annotated tag"
           }
-          $tagObject = (& git rev-parse $tagRef).Trim().ToLowerInvariant()
+          $tagObject = (& git rev-parse $verificationRef).Trim().ToLowerInvariant()
           $headCommit = (& git rev-parse HEAD).Trim().ToLowerInvariant()
-          $tagCommit = (& git rev-parse "$($tagRef)^{commit}").Trim().ToLowerInvariant()
+          $tagCommit = (& git rev-parse "$($verificationRef)^{commit}").Trim().ToLowerInvariant()
           if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $headCommit) {
             throw "Release tag commit $tagCommit does not match checked-out HEAD $headCommit"
           }
