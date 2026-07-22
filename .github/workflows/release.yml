@@ -97,7 +97,8 @@ jobs:
         run: ./scripts/build-share.ps1
 
       - name: Verify packaged startup, ASAR privacy, and all checksums
-        run: pnpm verify:release
+        shell: pwsh
+        run: ./scripts/verify-release.ps1
 
       - name: Upload verified release candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
