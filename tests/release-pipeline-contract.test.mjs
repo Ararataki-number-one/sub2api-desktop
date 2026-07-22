@@ -52,6 +52,25 @@ test("the short-lived transport artifact deduplicates Portable without changing 
   assert.match(workflow, /"release\/Sub2API-Desktop-Portable-\$APP_VERSION-x64\.exe"/);
 });
 
+test("the release verifier runs directly in the configured pwsh process", () => {
+  const shareStart = workflow.indexOf("- name: Prepare share bundle and checksum manifests");
+  const verifyStart = workflow.indexOf("- name: Verify packaged startup, ASAR privacy, and all checksums");
+  const uploadStart = workflow.indexOf("- name: Upload verified release candidate", verifyStart);
+  const shareBlock = workflow.slice(shareStart, verifyStart);
+  const verifyBlock = workflow.slice(verifyStart, uploadStart);
+
+  assert.ok(shareStart >= 0 && verifyStart > shareStart && uploadStart > verifyStart);
+  assert.match(shareBlock, /^[ \t]+shell:[ \t]*pwsh[ \t]*\r?$/m);
+  assert.match(shareBlock, /^[ \t]+run:[ \t]*(?:&[ \t]+)?\.\/scripts\/build-share\.ps1[ \t]*\r?$/m);
+  assert.match(verifyBlock, /^[ \t]+shell:[ \t]*pwsh[ \t]*\r?$/m);
+  assert.match(
+    verifyBlock,
+    /^[ \t]+run:[ \t]*(?:&[ \t]+)?\.\/scripts\/verify-release\.ps1[ \t]*\r?$/m,
+  );
+  assert.doesNotMatch(verifyBlock, /\bpnpm(?:\.cmd)?\b[^\r\n]*\bverify:release\b/i);
+  assert.doesNotMatch(verifyBlock, /\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*verify-release\.ps1/i);
+});
+
 test("release notes and verifier bind the exact source identity", () => {
   for (const [label, field] of [
     ["Source repository", "repositoryUrl"],
