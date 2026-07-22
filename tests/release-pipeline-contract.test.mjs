@@ -65,6 +65,7 @@ test("release notes and verifier bind the exact source identity", () => {
   }
   assert.match(verifier, /Contains\("Sub2API Desktop \$version"\)/);
   assert.doesNotMatch(verifier, /Contains\("0\.6\.0"\)/);
+  assert.ok(verifier.includes('[0-9]{2}\\r?$"'), "release heading check must accept Windows CRLF checkouts");
 });
 
 test("Share ZIP and direct Release documents carry the complete AI handoff", () => {

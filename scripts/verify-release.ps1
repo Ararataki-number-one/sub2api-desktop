@@ -34,7 +34,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedTag) -and $ExpectedTag -ne "v$ver
 }
 
 $changelog = Get-Content -LiteralPath (Join-Path $projectRoot "CHANGELOG.md") -Raw -Encoding utf8
-if ($changelog -notmatch "(?m)^## $([regex]::Escape($version)) - [0-9]{4}-[0-9]{2}-[0-9]{2}$") {
+if ($changelog -notmatch "(?m)^## $([regex]::Escape($version)) - [0-9]{4}-[0-9]{2}-[0-9]{2}\r?$") {
   throw "CHANGELOG.md does not contain a dated $version release heading"
 }
 
