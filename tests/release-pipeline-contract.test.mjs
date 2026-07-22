@@ -23,9 +23,11 @@ test("release CI tests development metadata before stamping exact tag provenance
 });
 
 test("release CI accepts only an annotated main-reachable tag for checked-out HEAD", () => {
-  assert.match(workflow, /git cat-file -t \$tagRef/);
+  assert.match(workflow, /\$verificationRef = "refs\/sub2api-release-verification\//);
+  assert.match(workflow, /git fetch --force --no-tags origin \$fetchSpec/);
+  assert.match(workflow, /git cat-file -t \$verificationRef/);
   assert.match(workflow, /\$tagType -ne "tag"/);
-  assert.match(workflow, /git rev-parse "\$\(\$tagRef\)\^\{commit\}"/);
+  assert.match(workflow, /git rev-parse "\$\(\$verificationRef\)\^\{commit\}"/);
   assert.match(workflow, /\$tagCommit -ne \$headCommit/);
   assert.match(workflow, /\$headCommit -ne \$env:GITHUB_SHA\.ToLowerInvariant\(\)/);
   assert.match(workflow, /git merge-base --is-ancestor \$headCommit refs\/remotes\/origin\/main/);
