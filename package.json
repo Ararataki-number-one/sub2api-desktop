@@ -24,7 +24,7 @@
     "generate:update-manifest": "node scripts/generate-update-manifest.mjs",
     "stamp:build-info": "node scripts/stamp-build-info.mjs",
     "verify:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1",
-    "dist": "pnpm build && electron-builder --win nsis portable --x64",
+    "dist": "pnpm build && electron-builder --win nsis portable --x64 --publish never",
     "dist:share": "pnpm dist && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-share.ps1 && pnpm verify:release"
   },
   "devDependencies": {

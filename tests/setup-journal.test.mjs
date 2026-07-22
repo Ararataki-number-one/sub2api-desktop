@@ -38,8 +38,13 @@ test("a live lock is never stolen and a stale lock is recoverable", async () => 
   const directory = await tempDirectory();
   const store = new SetupJournalStore(directory, { lockStaleMs: 1 });
   let release;
-  const held = store.withLock(async () => new Promise((resolve) => { release = resolve; }));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  let markHeld;
+  const lockHeld = new Promise((resolve) => { markHeld = resolve; });
+  const held = store.withLock(async () => new Promise((resolve) => {
+    release = resolve;
+    markHeld();
+  }));
+  await lockHeld;
   await assert.rejects(() => store.withLock(async () => undefined), SetupJournalBusyError);
   release();
   await held;

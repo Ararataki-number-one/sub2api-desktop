@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = await fs.readFile(path.join(project, ".github", "workflows", "release.yml"), "utf8");
+const packageJson = JSON.parse(await fs.readFile(path.join(project, "package.json"), "utf8"));
 const buildShare = await fs.readFile(path.join(project, "scripts", "build-share.ps1"), "utf8");
 const verifier = await fs.readFile(path.join(project, "scripts", "verify-release.ps1"), "utf8");
 const quickStartChinese = await fs.readFile(path.join(project, "docs", "QUICK_START_zh-CN.md"), "utf8");
@@ -20,6 +21,9 @@ test("release CI tests development metadata before stamping exact tag provenance
   assert.equal(workflow.match(/- name: Stamp exact source provenance/g)?.length, 1);
   assert.match(workflow, /fetch-depth:\s*0/);
   assert.match(workflow, /persist-credentials:\s*false/);
+  assert.match(packageJson.scripts.dist, /electron-builder[\s\S]*--publish never/);
+  const buildJob = workflow.slice(workflow.indexOf("  build:"), workflow.indexOf("  publish-draft:"));
+  assert.doesNotMatch(buildJob, /GH_TOKEN/);
 });
 
 test("release CI accepts only an annotated main-reachable tag for checked-out HEAD", () => {
