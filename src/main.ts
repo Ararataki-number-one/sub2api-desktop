@@ -4,6 +4,7 @@ import {
   Check,
   CircleAlert,
   ClipboardList,
+  Database,
   DatabaseBackup,
   Download,
   ExternalLink,
@@ -37,10 +38,14 @@ import type {
   SelfCheckDepth,
   SelfCheckProgress,
   SelfCheckRun,
+  SetupJournalV1,
+  SetupProgress,
+  ConversationFailureDiagnosis,
   VerifiedUpstreamRelease,
   PreflightResult,
   RuntimeStatus,
 } from "./types";
+import { readSetupCompletionWithRetry } from "./setup-completion-refresh";
 import "./styles.css";
 
 const bridge = window.sub2apiDesktop;
@@ -72,6 +77,24 @@ let backupsError = "";
 let cleanupPreview: BackupCleanupPreview | null = null;
 let cleanupBusy = false;
 let provisionCredentialPath = "";
+let setupJournal: SetupJournalV1 | null = null;
+let setupBusy = false;
+let setupCompletionRefreshRunning = false;
+let conversationDiagnosis: ConversationFailureDiagnosis | null = null;
+let conversationBusy = false;
+
+function applyBootstrapSnapshot(next: BootstrapData): void {
+  bootstrap = next;
+  settings = next.settings;
+  status = next.status;
+  requestQuality = next.requestQuality;
+  preflightResult = next.preflight;
+  selfCheck = next.lastSelfCheck;
+  accountHealth = next.accountHealth;
+  setupJournal = next.setupJournal;
+  conversationDiagnosis = next.conversationDiagnosis;
+  serviceVisible = next.serviceVisible;
+}
 
 interface RecoveryIssue {
   message: string;
@@ -103,6 +126,7 @@ function installIcons(): void {
       Check,
       CircleAlert,
       ClipboardList,
+      Database,
       DatabaseBackup,
       Download,
       ExternalLink,
@@ -191,6 +215,12 @@ function rememberError(message: string): void {
 }
 
 const environmentActionLabels: Record<EnvironmentInstallActionId, string> = {
+  "auto-setup": "自动配置全部环境",
+  "resume-setup": "继续自动配置",
+  "install-wsl": "自动安装 WSL",
+  "install-managed-distro": "自动安装托管发行版",
+  "install-docker-engine": "自动安装 Docker Engine",
+  "repair-docker": "自动修复 Docker",
   "open-wsl-install": "WSL 官方安装",
   "open-docker-engine-install": "Docker Engine 官方安装",
   "open-docker-compose-install": "Compose 官方安装",
@@ -273,6 +303,41 @@ function renderRequestQualityCard(): string {
   `;
 }
 
+function renderConversationCard(): string {
+  const layerLabels: Record<string, string> = {
+    "windows-wsl": "Windows 或 WSL",
+    "docker-compose": "Docker 或容器",
+    "sub2api-service": "Sub2API 本机服务",
+    authentication: "API 凭据或权限",
+    "client-request": "Codex 请求配置",
+    "account-pool": "Sub2API 账号池",
+    "proxy-network": "代理或网络",
+    "upstream-provider": "上游供应商",
+    ambiguous: "证据不足",
+  };
+  const title = conversationDiagnosis
+    ? `对话失败原因：${layerLabels[conversationDiagnosis.faultLayer || conversationDiagnosis.primaryLayer || ""] || "需要进一步检查"}`
+    : "Codex 对话失败？";
+  const detail = conversationDiagnosis?.summary
+    || conversationDiagnosis?.noviceExplanation
+    || "客户端不会发送付费模型请求；它会检查本机服务、账号池、代理和最近的上游聚合指标。";
+  const code = conversationDiagnosis?.faultCode || conversationDiagnosis?.code;
+  const nextStep = conversationDiagnosis?.nextStep;
+  const gatewayState = settings.apiGatewayEnabled
+    ? `Codex API 诊断入口：http://127.0.0.1:${settings.apiGatewayPort}`
+    : "Codex API 诊断入口未启用";
+  return `
+    <section class="panel-section conversation-card ${conversationDiagnosis ? "tone-warning" : ""}">
+      <div class="summary-icon">${icon(conversationBusy ? "loader-circle" : "shield-check", 20)}</div>
+      <div><strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}${code ? ` · ${escapeHtml(code)} · 置信度 ${escapeHtml(conversationDiagnosis?.confidence)}` : ""}</span><small>${escapeHtml(nextStep || gatewayState)}</small></div>
+      <div class="action-buttons">
+        <button class="button primary small" id="conversation-check" ${conversationBusy ? "disabled" : ""}>${icon("activity")}对话失败自检</button>
+        ${conversationDiagnosis ? `<button class="button secondary small" id="conversation-report">${icon("clipboard-list")}导出 AI 维修包</button>` : ""}
+      </div>
+    </section>
+  `;
+}
+
 function renderCredentialNotice(): string {
   if (!provisionCredentialPath) return "";
   return `
@@ -290,38 +355,59 @@ function renderDistroOptions(): string {
 }
 
 function renderFirstRun(): string {
-  const noDistro = bootstrap.distros.length === 0;
-  const canProvision = preflightResult?.canProvision === true;
+  const stepGroups: Array<{ label: string; steps: Array<SetupJournalV1["currentStep"]> }> = [
+    { label: "检查电脑", steps: ["inventory", "check-windows", "enable-wsl", "waiting-reboot", "update-wsl"] },
+    { label: "准备 WSL", steps: ["install-managed-distro", "initialize-distro", "enable-systemd", "restart-distro"] },
+    { label: "安装 Docker", steps: ["install-base-tools", "install-docker-engine", "configure-docker-user", "start-and-verify-docker"] },
+    { label: "部署 Sub2API", steps: ["verify-network", "provision-sub2api", "verify-services"] },
+    { label: "添加账号", steps: ["waiting-account"] },
+    { label: "可以使用", steps: ["ready"] },
+  ];
+  const finished = new Set(setupJournal?.steps.filter((step) => ["succeeded", "skipped"].includes(step.status)).map((step) => step.id) ?? []);
+  const current = setupJournal?.currentStep || "inventory";
+  const currentRecord = setupJournal?.steps.find((step) => step.id === current);
+  const currentIndex = stepGroups.findIndex((group) => group.steps.includes(current));
+  const progressPercent = Math.max(4, Math.round((finished.size / 18) * 100));
+  const stateMessage = !setupJournal
+    ? "点击一次，客户端会自动准备所需环境"
+    : setupJournal.status === "waiting-reboot"
+      ? "Windows 需要重启；重启后打开客户端会从这里继续"
+      : setupJournal.status === "waiting-user"
+        ? "运行环境已完成，请在原 Sub2API 页面添加至少一个可用账号"
+        : setupJournal.status === "failed"
+          ? `配置停在“${currentRecord?.message || current}”，可以安全重试`
+          : setupJournal.status === "succeeded" ? "全部配置完成" : `正在执行：${stepGroups[currentIndex]?.label || current}`;
+  const actionLabel = setupJournal?.status === "waiting-user" ? "打开 Sub2API 添加账号" : setupJournal ? "继续自动配置" : "开始自动配置";
   return `
-    <form class="first-run-form" id="first-run-form">
+    <section class="first-run-form setup-assistant" id="setup-assistant">
       <div class="first-run-heading">
         <img src="./logo.svg" alt="Sub2API" />
-        <div><h1>首次设置</h1><span>选择本机运行环境</span></div>
+        <div><h1>一键准备 Sub2API</h1><span>客户端自动配置，完成前可随时关闭并继续</span></div>
       </div>
-      ${bootstrap.settingsRecovered ? `<div class="inline-warning">设置文件无法读取，已载入默认值，请确认后继续。</div>` : ""}
-      ${renderPreflightPanel()}
+      ${bootstrap.settingsIntegrityState === "backup-recovered"
+        ? `<div class="inline-warning">主设置文件异常，客户端已从安全备份恢复，可以继续使用；建议稍后导出一次 AI 维修包。</div>`
+        : bootstrap.settingsIntegrityState === "generations-unavailable"
+          ? `<div class="inline-warning">主设置和安全备份都无法验证。客户端已锁定安装、接管和部署操作；请先运行只读检测并导出 AI 维修包。</div>`
+          : ""}
       <div class="recovery-host">${renderRecoveryCard()}</div>
-      <div class="first-run-grid">
-        <label><span>WSL 发行版</span><select name="distro" id="distro-select" ${noDistro ? "disabled" : ""}>${renderDistroOptions()}</select></label>
-        <label><span>Sub2API 项目目录</span><input name="projectDir" value="${escapeHtml(settings.projectDir)}" /></label>
-        <label class="full"><span>Sub2API 页面地址</span><input name="serviceUrl" value="${escapeHtml(settings.serviceUrl)}" /></label>
-        <label><span>网络模式</span><select name="networkMode" id="network-mode"><option value="direct" ${settings.networkMode === "direct" ? "selected" : ""}>直连</option><option value="clash" ${settings.networkMode === "clash" ? "selected" : ""}>Clash 代理</option></select></label>
-        <label class="proxy-field"><span>Clash Mixed 端口</span><input name="proxyPort" type="number" min="1" max="65535" value="${settings.proxyPort}" /></label>
-        <label class="full proxy-field"><span>Clash Verge 路径</span><input name="clashPath" value="${escapeHtml(settings.clashPath)}" /></label>
-        <input name="relayPort" type="hidden" value="${settings.relayPort}" />
+      <div class="setup-progress-track" aria-label="配置进度"><span style="width:${progressPercent}%"></span></div>
+      <div class="setup-state" aria-live="polite">
+        <span class="summary-icon">${icon(setupBusy || setupJournal?.status === "running" ? "loader-circle" : setupJournal?.status === "failed" ? "circle-alert" : "wrench", 20)}</span>
+        <div><strong>${escapeHtml(stateMessage)}</strong><span>${setupJournal?.status === "waiting-user" ? "检测到可调度账号后会自动完成。" : "进度会保存到本机，不会覆盖已有非空项目，也不会删除 Docker 数据。"}</span></div>
       </div>
-      <div class="toggle-row compact-toggles">
-        <label><input name="autoStart" type="checkbox" ${settings.autoStart ? "checked" : ""} /><span>启动客户端时自动恢复 Sub2API</span></label>
-        <label class="proxy-field"><input name="autoLaunchClash" type="checkbox" ${settings.autoLaunchClash ? "checked" : ""} /><span>Clash 未运行时自动启动</span></label>
-        <label><input name="autoCheckUpdates" type="checkbox" ${settings.autoCheckUpdates ? "checked" : ""} /><span>自动检查官方更新</span></label>
-        <label><input name="aggregateRequestDiagnostics" type="checkbox" ${settings.aggregateRequestDiagnostics ? "checked" : ""} /><span>聚合请求质量诊断</span></label>
+      <div class="setup-steps">
+        ${stepGroups.map((group, index) => {
+          const done = group.steps.every((step) => finished.has(step));
+          const active = index === currentIndex && !done;
+          return `<div class="setup-step ${done ? "done" : active ? "active" : ""}"><span>${done ? icon("check", 15) : index + 1}</span><strong>${escapeHtml(group.label)}</strong></div>`;
+        }).join("")}
       </div>
-      <input name="updateManifestUrl" type="hidden" value="${escapeHtml(settings.updateManifestUrl)}" />
       <div class="first-run-actions">
-        ${noDistro ? `<button class="button secondary" id="wsl-help" type="button">${icon("external-link")}安装 WSL</button><button class="button secondary" id="refresh-distros" type="button">${icon("refresh-cw")}重新检测</button>` : ""}
-        <button class="button primary" type="submit" ${noDistro ? "disabled" : ""}>${icon(canProvision ? "download" : "check")}${canProvision ? "保存并创建部署" : "保存并检查"}</button>
+        <button class="button primary" id="setup-start" type="button" ${bootstrap.settingsIntegrityState === "generations-unavailable" || setupBusy || setupJournal?.status === "running" || setupJournal?.status === "waiting-reboot" || setupJournal?.status === "succeeded" ? "disabled" : ""}>${icon(setupBusy || setupJournal?.status === "running" ? "loader-circle" : setupJournal ? "rotate-cw" : "download")}${escapeHtml(setupJournal?.status === "running" ? "正在自动配置" : actionLabel)}</button>
+        <button class="button secondary" id="setup-diagnose" type="button" ${setupBusy ? "disabled" : ""}>${icon("shield-check")}只读检测</button>
       </div>
-    </form>
+        <details class="setup-details"><summary>高级选项</summary><span>默认优先直连；直连失败且本机 Clash Mixed 端口可用时会自动安全切换。端口或 TLS 校验异常会保留进度并暂停。已有部署不会被自动接管。</span></details>
+    </section>
   `;
 }
 
@@ -429,6 +515,8 @@ const selfCheckLabels: Record<string, string> = {
   "docker-daemon": "Docker daemon",
   "docker-compose": "Docker Compose",
   "compose-project": "Compose 项目",
+  "postgres-container": "PostgreSQL 数据库",
+  "redis-container": "Redis 缓存",
   "sub2api-container": "Sub2API 容器",
   "sub2api-health": "Sub2API 健康接口",
   "windows-service-port": "Windows 本机端口",
@@ -548,6 +636,7 @@ function renderSelfCheckPanel(): string {
       `).join("") : `<div class="selfcheck-empty">选择快速或完整自检</div>`}
     </section>
     ${renderAccountHealth()}
+    ${renderConversationCard()}
     ${renderPreflightPanel()}
   `;
 }
@@ -560,6 +649,8 @@ function renderStatusPanel(): string {
   const outbound = yesNo(status.networkReachable);
   const service = yesNo(status.serviceReady);
   const healthOkay = ["healthy", "none"].includes(status.containerHealth);
+  const postgresOkay = status.postgresRunning && status.postgresHealth !== "unhealthy";
+  const redisOkay = status.redisRunning && status.redisHealth !== "unhealthy";
   const networkCells = settings.networkMode === "clash"
     ? `${statusCell("代理中转", status.gateway ? `${status.gateway}:${settings.relayPort}` : `端口 ${settings.relayPort}`, network.label, network.tone, "shield-check")}
        ${statusCell("代理出口", status.proxyCountry || "国家信息不可用", outbound.label, outbound.tone, "globe-2")}`
@@ -572,12 +663,15 @@ function renderStatusPanel(): string {
       <button class="button secondary small" data-action="status">${icon("refresh-cw")}重新检查</button>
     </section>
     <div class="recovery-host">${renderRecoveryCard()}</div>
+    ${renderConversationCard()}
     ${renderRequestQualityCard()}
     <div class="credential-host">${renderCredentialNotice()}</div>
     <section class="status-grid">
       ${statusCell("WSL 项目", settings.distro, project.label, project.tone, "server")}
       ${statusCell("Docker", settings.projectDir, docker.label, docker.tone, "server")}
       ${statusCell("Sub2API 容器", status.image || "sub2api", container.label, container.tone, "server")}
+      ${statusCell("PostgreSQL", status.postgresHealth, postgresOkay ? "正常" : "异常", postgresOkay ? "ok" : "bad", "database")}
+      ${statusCell("Redis", status.redisHealth, redisOkay ? "正常" : "异常", redisOkay ? "ok" : "bad", "database")}
       ${networkCells}
       ${statusCell("网页服务", settings.serviceUrl, service.label, service.tone, "gauge")}
       ${statusCell("Docker 健康", status.containerHealth, healthOkay ? "正常" : "异常", healthOkay ? "ok" : "warn", "activity")}
@@ -703,6 +797,8 @@ function renderSettingsPanel(): string {
         <label><span>WSL 发行版</span><select name="distro" id="distro-select">${renderDistroOptions()}</select></label>
         <label><span>WSL 项目目录</span><input name="projectDir" value="${escapeHtml(settings.projectDir)}" /></label>
         <label class="full"><span>Sub2API 页面地址</span><input name="serviceUrl" value="${escapeHtml(settings.serviceUrl)}" /></label>
+        <input name="servicePort" type="hidden" value="${settings.servicePort}" />
+        <label><span>Codex API 诊断端口</span><input name="apiGatewayPort" type="number" min="1" max="65535" value="${settings.apiGatewayPort}" /></label>
         <label><span>网络模式</span><select name="networkMode" id="network-mode"><option value="direct" ${settings.networkMode === "direct" ? "selected" : ""}>直连</option><option value="clash" ${settings.networkMode === "clash" ? "selected" : ""}>Clash 代理</option></select></label>
         <label class="proxy-field"><span>Clash Mixed 端口</span><input name="proxyPort" type="number" min="1" max="65535" value="${settings.proxyPort}" /></label>
         <label class="proxy-field"><span>WSL 中转端口</span><input name="relayPort" type="number" min="1" max="65535" value="${settings.relayPort}" /></label>
@@ -713,6 +809,7 @@ function renderSettingsPanel(): string {
         <label class="proxy-field"><input name="autoLaunchClash" type="checkbox" ${settings.autoLaunchClash ? "checked" : ""} /><span>Clash 未运行时自动启动</span></label>
         <label><input name="autoCheckUpdates" type="checkbox" ${settings.autoCheckUpdates ? "checked" : ""} /><span>自动检查官方更新</span></label>
         <label><input name="aggregateRequestDiagnostics" type="checkbox" ${settings.aggregateRequestDiagnostics ? "checked" : ""} /><span>聚合请求质量诊断（仅元数据）</span></label>
+        <label><input name="apiGatewayEnabled" type="checkbox" ${settings.apiGatewayEnabled ? "checked" : ""} /><span>Codex 对话失败诊断（仅本机元数据）</span></label>
       </div>
       <input name="updateManifestUrl" type="hidden" value="" />
       <div class="form-actions"><span class="settings-dirty-note hidden" aria-live="polite">有未保存的更改</span><button class="button primary" type="submit">${icon("check")}保存设置</button></div>
@@ -731,6 +828,8 @@ function bindShellEvents(): void {
   document.querySelector("#provision-button")?.addEventListener("click", () => void actionWithConfirmation("provision"));
   document.querySelector("#wsl-help")?.addEventListener("click", () => void bridge.openWslHelp());
   document.querySelector("#refresh-distros")?.addEventListener("click", () => void refreshFirstRunDistros());
+  document.querySelector("#setup-start")?.addEventListener("click", () => void runSetupUi());
+  document.querySelector("#setup-diagnose")?.addEventListener("click", () => void runSelfCheckUi("quick"));
   document.querySelector("#startup-details")?.addEventListener("click", () => void openOverlay("status"));
   document.querySelector("#close-overlay")?.addEventListener("click", () => void closeOverlay());
   document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => {
@@ -748,6 +847,8 @@ function bindActiveTabEvents(): void {
   document.querySelector("#backup-refresh")?.addEventListener("click", () => void loadBackups(false));
   document.querySelector("#backup-cleanup-preview")?.addEventListener("click", () => void previewAndCleanupBackups());
   document.querySelector("#quality-recheck")?.addEventListener("click", () => void recheckRequestQuality());
+  document.querySelector("#conversation-check")?.addEventListener("click", () => void runConversationCheckUi());
+  document.querySelector("#conversation-report")?.addEventListener("click", () => void exportDiagnosticReport("conversation"));
   document.querySelector("#selfcheck-quick")?.addEventListener("click", () => void runSelfCheckUi("quick"));
   document.querySelector("#selfcheck-full")?.addEventListener("click", () => void runSelfCheckUi("full"));
   document.querySelectorAll<HTMLButtonElement>("[data-backup-id]").forEach((button) => {
@@ -898,6 +999,74 @@ async function runSelfCheckUi(depth: SelfCheckDepth): Promise<void> {
     busy = false;
     selfCheckBusy = false;
     setButtonsDisabled(false);
+    updateUi();
+  }
+}
+
+async function runSetupUi(): Promise<void> {
+  if (setupBusy || busy) return;
+  setupBusy = true;
+  busy = true;
+  renderShell();
+  setButtonsDisabled(true);
+  try {
+    const resultJournal = setupJournal ? await bridge.resumeSetup() : await bridge.startSetup();
+    setupJournal = resultJournal;
+    const latest = await bridge.bootstrap();
+    applyBootstrapSnapshot(latest);
+    setupJournal ??= resultJournal;
+    if (resultJournal.status === "succeeded") toast("环境与 Sub2API 已自动配置完成", "success");
+    else if (resultJournal.status === "waiting-reboot") toast("请重启 Windows；再次打开客户端会自动继续");
+    else if (resultJournal.status === "waiting-user") toast("Sub2API 已启动，请在原网页添加可用账号");
+    else if (resultJournal.status === "failed") {
+      const failure = resultJournal.lastFailure?.message || "自动配置暂停";
+      rememberError(failure);
+      toast(`自动配置暂停：${failure}`, "error");
+    }
+  } catch (error) {
+    const message = errorMessage(error);
+    rememberError(message);
+    toast(message, "error");
+  } finally {
+    setupBusy = false;
+    busy = false;
+    setButtonsDisabled(false);
+    renderShell();
+  }
+}
+
+async function refreshBootstrapAfterSetupCompletion(): Promise<void> {
+  if (setupCompletionRefreshRunning || !bootstrap.firstRun) return;
+  setupCompletionRefreshRunning = true;
+  try {
+    const refreshed = await readSetupCompletionWithRetry({
+      read: () => bridge.bootstrap(),
+      isComplete: (next) => next.settings.setupComplete && !next.firstRun,
+    });
+    if (!refreshed.snapshot) return;
+    applyBootstrapSnapshot(refreshed.snapshot);
+    renderShell();
+    if (refreshed.complete) toast("环境与 Sub2API 已自动配置完成", "success");
+  } finally {
+    setupCompletionRefreshRunning = false;
+  }
+}
+
+async function runConversationCheckUi(): Promise<void> {
+  if (conversationBusy || busy) return;
+  conversationBusy = true;
+  if (overlayVisible) renderOverlayContent();
+  try {
+    conversationDiagnosis = await bridge.runConversationCheck();
+    const summary = conversationDiagnosis.summary || conversationDiagnosis.noviceExplanation || conversationDiagnosis.faultCode || "诊断完成";
+    rememberError(summary);
+    toast(summary, conversationDiagnosis.confidence === "high" ? "error" : undefined);
+  } catch (error) {
+    const message = errorMessage(error);
+    rememberError(message);
+    toast(message, "error");
+  } finally {
+    conversationBusy = false;
     updateUi();
   }
 }
@@ -1102,14 +1271,14 @@ function confirmAction(title: string, body: string): Promise<boolean> {
   });
 }
 
-async function exportDiagnosticReport(): Promise<void> {
+async function exportDiagnosticReport(scope: "latest" | "conversation" = "latest"): Promise<void> {
   if (busy) return;
   busy = true;
   setButtonsDisabled(true);
   try {
-    const result = await bridge.exportDiagnosticReport();
-    const detail = result.source === "automatic" ? "错误发生时的诊断报告" : "当前诊断状态";
-    toast(`${detail}已导出：${result.path}`, "success");
+    const result = await bridge.exportDiagnosticReport(scope);
+    const detail = result.source === "automatic" ? "错误发生时的 AI 维修包" : "当前状态的 AI 维修包";
+    toast(`${detail}已打包为 ZIP，并已在资源管理器中选中：${result.path}`, "success");
   } catch (error) {
     const message = errorMessage(error);
     rememberError(message);
@@ -1249,11 +1418,18 @@ async function populateDistros(): Promise<void> {
 function settingsFromForm(form: HTMLFormElement): DesktopSettings {
   const data = new FormData(form);
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     setupComplete: true,
+    setupMode: settings.setupMode || "existing-wsl",
+    managedDistroClaimState: settings.managedDistroClaimState,
+    managedDistroInstallId: settings.managedDistroInstallId,
+    managedDistroRegistrationId: settings.managedDistroRegistrationId,
     distro: String(data.get("distro") || settings.distro),
     projectDir: String(data.get("projectDir") || ""),
     serviceUrl: normalizeServiceUrl(String(data.get("serviceUrl") || "")),
+    servicePort: Number(data.get("servicePort") || settings.servicePort || 8080),
+    apiGatewayEnabled: data.get("apiGatewayEnabled") === "on",
+    apiGatewayPort: Number(data.get("apiGatewayPort") || settings.apiGatewayPort || 18080),
     networkMode: String(data.get("networkMode") || "direct") as DesktopSettings["networkMode"],
     proxyPort: Number(data.get("proxyPort")),
     relayPort: Number(data.get("relayPort")),
@@ -1355,14 +1531,7 @@ function errorMessage(error: unknown): string {
 }
 
 async function init(): Promise<void> {
-  bootstrap = await bridge.bootstrap();
-  settings = bootstrap.settings;
-  status = bootstrap.status;
-  requestQuality = bootstrap.requestQuality;
-  preflightResult = bootstrap.preflight;
-  selfCheck = bootstrap.lastSelfCheck;
-  accountHealth = bootstrap.accountHealth;
-  serviceVisible = bootstrap.serviceVisible;
+  applyBootstrapSnapshot(await bridge.bootstrap());
   if (status.phase === "error") rememberError(status.message);
   renderShell();
   bridge.onStatus((next) => {
@@ -1402,7 +1571,19 @@ async function init(): Promise<void> {
     selfCheck = next;
     if (overlayVisible && activeTab === "selfcheck") renderOverlayContent();
   });
-  if (bootstrap.firstRun) void runPreflight(true);
+  bridge.onSetupProgress((next: SetupProgress) => {
+    setupJournal = next.journal;
+    if (bootstrap.firstRun) renderShell();
+    if (next.journal.status === "succeeded") void refreshBootstrapAfterSetupCompletion();
+  });
+  bridge.onConversationDiagnosis((next) => {
+    conversationDiagnosis = next;
+    if (next) {
+      const summary = next.summary || next.faultCode || "已定位对话失败原因";
+      rememberError(summary);
+    }
+    updateUi();
+  });
   if (settings.autoCheckUpdates && !bootstrap.firstRun) {
     void checkOfficialRelease(true);
   }

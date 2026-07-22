@@ -1,0 +1,3 @@
+* text=auto
+resources/sub2api-manager.sh text eol=lf
+resources/setup-runtime.sh text eol=lf

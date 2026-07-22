@@ -33,15 +33,85 @@ test("diagnostic redaction matches the deterministic fixture contract", () => {
   assert.deepEqual(actual, fixture.expectedReport);
 });
 
-test("diagnostic export contract preserves the original automatic report", async () => {
+test("diagnostic export contract preserves the original automatic v4 bundle", async () => {
   const source = await fs.readFile(path.join(testDirectory, "..", "electron", "main.ts"), "utf8");
-  const service = await fs.readFile(path.join(testDirectory, "..", "electron", "diagnostic-report.ts"), "utf8");
 
-  assert.match(source, /exportAutomatic\(automaticPath\)/);
-  assert.match(source, /source:\s*"automatic"\s*\|\s*"current"/);
+  assert.match(source, /const automaticPath = await automaticDiagnosticPath\(scope\)/);
+  assert.match(source, /exportAutomaticDiagnosticBundleV4\(/);
+  assert.match(source, /const source = automaticPath \? "automatic" : "current"/);
+  assert.match(source, /return \{[\s\S]*?source,[\s\S]*?format:\s*"support-bundle-v4"/);
   assert.doesNotMatch(source, /automaticPath:\s*lastAutomaticReport/);
-  assert.match(service, /async exportAutomatic\(sourcePath: string\)/);
-  assert.match(service, /redactDiagnosticText\(await fs\.readFile\(source, "utf8"\)\)/);
+  assert.doesNotMatch(source, /DiagnosticReportService|legacyTask|\.writeAutomatic\(/);
+});
+
+test("manual conversation diagnostics run a read-only self-check without fabricating an observation", async () => {
+  const source = await fs.readFile(path.join(testDirectory, "..", "electron", "main.ts"), "utf8");
+  const start = source.indexOf("async function computeConversationFailureCheck");
+  const end = source.indexOf("function commitConversationFailureCheck", start);
+  assert.ok(start >= 0 && end > start, "manual conversation diagnostic block is missing");
+  const block = source.slice(start, end);
+
+  assert.match(block, /if \(!actionRunning\)[\s\S]*?await runSelfCheck\("quick"\)/);
+  assert.match(block, /else if \(!observation\)[\s\S]*?请等待当前管理操作完成/);
+  assert.match(source, /classifier\.classifyWithoutObservation\(\{ evidence \}\)/);
+  assert.doesNotMatch(block, /fetch\(|syntheticObservation|transport\.failure|http\.503|http\.other-5xx/);
+  assert.match(source, /const API_OBSERVATION_FRESHNESS_MS = 10 \* 60_000/);
+  assert.match(source, /conversationFailureCoordinator\?\.current\(now, API_OBSERVATION_FRESHNESS_MS\)/);
+  assert.match(source, /lastAccountHealth\?\.selfCheckId === selfCheckId/);
+  assert.match(source, /lastIncidentSnapshot\?\.selfCheckId === selfCheckId/);
+  assert.match(source, /async function restartObservationGateway[\s\S]*?ensureConversationFailureCoordinator\(\)\.observeSuccess\(\)/);
+});
+
+test("automatic reports bind an allowlisted trigger and cannot inherit a stale conversation diagnosis", async () => {
+  const source = await fs.readFile(path.join(testDirectory, "..", "electron", "main.ts"), "utf8");
+  const writeStart = source.indexOf("function writeAutomaticDiagnostic");
+  const writeEnd = source.indexOf("async function withAutomaticDiagnostic", writeStart);
+  const supportStart = source.indexOf("function supportBundleInput");
+  const supportEnd = source.indexOf("async function exportSupportBundle", supportStart);
+  assert.ok(writeStart >= 0 && writeEnd > writeStart && supportStart >= 0 && supportEnd > supportStart);
+  const writeBlock = source.slice(writeStart, writeEnd);
+  const supportBlock = source.slice(supportStart, supportEnd);
+
+  assert.match(writeBlock, /triggerCode:\s*DiagnosticTriggerCode/);
+  assert.match(writeBlock, /supportBundleInput\(triggerCode, incident\)/);
+  assert.doesNotMatch(writeBlock, /reason:\s*string|error\.message|String\(error\)/);
+  assert.match(supportBlock, /selectDiagnosticConversationBinding\(/);
+  assert.match(supportBlock, /reportConversationDiagnosis/);
+  assert.doesNotMatch(supportBlock, /const fault = conversationDiagnosis\s*\?/);
+  assert.doesNotMatch(supportBlock, /\breason\s*[,}]/);
+  assert.match(source, /writeAutomaticDiagnostic\("backup\.cleanup-failed"\)/);
+});
+
+test("a completed successful response clears only the live failure card", async () => {
+  const source = await fs.readFile(path.join(testDirectory, "..", "electron", "main.ts"), "utf8");
+  const start = source.indexOf("function handleApiSuccessObservation");
+  const end = source.indexOf("function ensureConversationFailureCoordinator", start);
+  assert.ok(start >= 0 && end > start, "success observation handler is missing");
+  const block = source.slice(start, end);
+  assert.match(block, /observeSuccess\(\)/);
+  assert.match(block, /clearConversationDiagnosis\(\)/);
+  const clearStart = source.indexOf("function clearConversationDiagnosis");
+  const clearEnd = source.indexOf("function freshEvidenceSelfCheckId", clearStart);
+  assert.ok(clearStart >= 0 && clearEnd > clearStart, "live diagnosis clear helper is missing");
+  const clearBlock = source.slice(clearStart, clearEnd);
+  assert.match(clearBlock, /conversationDiagnosis = null/);
+  assert.match(clearBlock, /conversationDiagnosisBinding = null/);
+  assert.match(clearBlock, /send\("desktop:conversationDiagnosis", null\)/);
+  assert.doesNotMatch(block, /rm\(|unlink\(|automaticDiagnosticSlots\.clear/);
+  assert.match(source, /const startingGeneration = coordinator\.generation\(\)/);
+  assert.match(source, /if \(!current\)[\s\S]*?本次旧失败已失效/);
+});
+
+test("an old observation gateway cannot repopulate diagnostics after settings switch", async () => {
+  const source = await fs.readFile(path.join(testDirectory, "..", "electron", "main.ts"), "utf8");
+  const start = source.indexOf("async function restartObservationGateway");
+  const end = source.indexOf("async function reconcileManagedDockerProxy", start);
+  assert.ok(start >= 0 && end > start, "observation gateway restart block is missing");
+  const block = source.slice(start, end);
+  assert.match(block, /const epoch = observationGatewayEpoch \+ 1/);
+  assert.match(block, /observationGatewayEpoch = epoch/);
+  assert.match(block, /onFailure:[\s\S]*?epoch === observationGatewayEpoch[\s\S]*?handleApiFailureObservation/);
+  assert.match(block, /onSuccess:[\s\S]*?epoch === observationGatewayEpoch[\s\S]*?handleApiSuccessObservation/);
 });
 
 test("exports the saved failure report and redacts it again", async (t) => {

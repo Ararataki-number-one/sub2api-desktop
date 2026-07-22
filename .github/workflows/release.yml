@@ -17,9 +17,14 @@ jobs:
     runs-on: windows-latest
     outputs:
       version: ${{ steps.metadata.outputs.version }}
+      commit: ${{ steps.metadata.outputs.commit }}
+      tag_object: ${{ steps.metadata.outputs.tag_object }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
@@ -30,7 +35,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22.12.0
+          node-version: 22.13.0
           cache: pnpm
 
       - name: Read and verify release metadata
@@ -42,7 +47,27 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne $expectedTag) {
             throw "Release tag $env:GITHUB_REF_NAME does not match $expectedTag"
           }
+          $tagRef = "refs/tags/$($env:GITHUB_REF_NAME)"
+          $tagType = (& git cat-file -t $tagRef).Trim()
+          if ($LASTEXITCODE -ne 0 -or $tagType -ne "tag") {
+            throw "Release tag $env:GITHUB_REF_NAME must be an annotated tag"
+          }
+          $tagObject = (& git rev-parse $tagRef).Trim().ToLowerInvariant()
+          $headCommit = (& git rev-parse HEAD).Trim().ToLowerInvariant()
+          $tagCommit = (& git rev-parse "$($tagRef)^{commit}").Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $headCommit) {
+            throw "Release tag commit $tagCommit does not match checked-out HEAD $headCommit"
+          }
+          if ($headCommit -ne $env:GITHUB_SHA.ToLowerInvariant()) {
+            throw "GitHub event commit $env:GITHUB_SHA does not match checked-out HEAD $headCommit"
+          }
+          & git merge-base --is-ancestor $headCommit refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release commit $headCommit is not reachable from origin/main"
+          }
           "version=$($package.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "commit=$headCommit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag_object=$tagObject" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -52,6 +77,9 @@ jobs:
 
       - name: Run safe CI suite
         run: pnpm test:ci
+
+      - name: Stamp exact source provenance
+        run: pnpm stamp:build-info
 
       - name: Build Windows x64 packages
         run: pnpm dist
@@ -68,14 +96,17 @@ jobs:
         with:
           name: sub2api-desktop-${{ steps.metadata.outputs.version }}-x64
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
+          compression-level: 0
           path: |
             release/Sub2API-Desktop-Setup-${{ steps.metadata.outputs.version }}-x64.exe
             release/Sub2API-Desktop-Setup-${{ steps.metadata.outputs.version }}-x64.exe.blockmap
-            release/Sub2API-Desktop-Portable-${{ steps.metadata.outputs.version }}-x64.exe
             release/Sub2API-Desktop-Share-${{ steps.metadata.outputs.version }}-x64.zip
             release/QUICK_START_zh-CN.md
             release/QUICK_START_en.md
+            release/AI_HANDOFF.md
+            release/SUPPORT.md
+            release/SECURITY.md
             release/THIRD_PARTY_NOTICES.md
             release/BUILD-INFO.txt
             release/SHA256SUMS.txt
@@ -93,6 +124,32 @@ jobs:
         with:
           name: sub2api-desktop-${{ needs.build.outputs.version }}-x64
           path: release
+
+      - name: Refuse a moved or replaced release tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type + ":" + .object.sha')"
+          if [[ "$current" != "tag:$EXPECTED_TAG_OBJECT" ]]; then
+            echo "Release tag moved or stopped being annotated after the verified build." >&2
+            exit 1
+          fi
+
+      - name: Restore deduplicated portable asset and verify all release bytes
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          portable="Sub2API-Desktop-Portable-$APP_VERSION-x64.exe"
+          share="release/Sub2API-Desktop-Share-$APP_VERSION-x64.zip"
+          unzip -p "$share" "$portable" > "release/$portable"
+          (cd release && sed 's/\r$//' SHA256SUMS.txt | sha256sum --check -)
 
       - name: Create unsigned prerelease draft
         shell: bash
@@ -115,6 +172,9 @@ jobs:
             "release/SHA256SUMS.txt"
             "release/QUICK_START_zh-CN.md"
             "release/QUICK_START_en.md"
+            "release/AI_HANDOFF.md"
+            "release/SUPPORT.md"
+            "release/SECURITY.md"
             "release/THIRD_PARTY_NOTICES.md"
             "release/BUILD-INFO.txt"
           )

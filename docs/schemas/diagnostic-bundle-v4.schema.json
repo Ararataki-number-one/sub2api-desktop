@@ -1,0 +1,507 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/docs/schemas/diagnostic-bundle-v4.schema.json",
+  "title": "Sub2API Desktop Diagnostic Bundle v4 authoritative snapshot",
+  "description": "Schema for snapshot.json. The snapshot is metadata-only and is the sole authoritative input for report.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "privacyLevel",
+    "generatedAt",
+    "triggerCode",
+    "triggerLayer",
+    "incidentKind",
+    "reasonCode",
+    "fault",
+    "application",
+    "selfCheck",
+    "setupJournal",
+    "runtime",
+    "conversationFailure",
+    "accountPool",
+    "requestQuality",
+    "verifiedUpdateCandidate",
+    "missingEvidence",
+    "allowedRepairActions",
+    "exclusions"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 4 },
+    "privacyLevel": { "const": "metadata-only" },
+    "generatedAt": { "$ref": "#/$defs/timestamp" },
+    "triggerCode": {
+      "enum": [
+        "diagnostic.manual-export",
+        "update.release-integrity-blocked",
+        "request-quality.threshold-breached",
+        "conversation.failure-observed",
+        "conversation.check-unobserved",
+        "self-check.degraded",
+        "self-check.execution-failed",
+        "environment.action-failed",
+        "environment.distro-list-failed",
+        "environment.preflight-failed",
+        "runtime.operation-warning",
+        "runtime.action-failed",
+        "runtime.update-failed",
+        "runtime.health-recovery-started",
+        "backup.list-failed",
+        "backup.cleanup-preview-failed",
+        "backup.cleanup-failed",
+        "backup.restore-failed",
+        "setup.blocked",
+        "setup.journal-corrupt",
+        "setup.runtime-error",
+        "desktop.webview-load-failed",
+        "settings.save-failed",
+        "settings.startup-failed",
+        "update.release-check-failed"
+      ]
+    },
+    "triggerLayer": {
+      "enum": ["desktop", "wsl", "service-http", "upstream", "update-integrity", "windows-wsl", "ambiguous"]
+    },
+    "incidentKind": { "$ref": "#/$defs/code" },
+    "reasonCode": { "$ref": "#/$defs/code" },
+    "fault": { "$ref": "#/$defs/fault" },
+    "application": { "$ref": "#/$defs/application" },
+    "selfCheck": {
+      "anyOf": [
+        { "$ref": "#/$defs/selfCheck" },
+        { "type": "null" }
+      ]
+    },
+    "setupJournal": { "$ref": "#/$defs/setupJournal" },
+    "runtime": { "$ref": "#/$defs/runtime" },
+    "conversationFailure": {
+      "anyOf": [
+        { "$ref": "#/$defs/conversationFailure" },
+        { "type": "null" }
+      ]
+    },
+    "accountPool": {
+      "anyOf": [
+        { "$ref": "#/$defs/accountPool" },
+        { "type": "null" }
+      ]
+    },
+    "requestQuality": {
+      "anyOf": [
+        { "$ref": "#/$defs/requestQuality" },
+        { "type": "null" }
+      ]
+    },
+    "verifiedUpdateCandidate": {
+      "anyOf": [
+        { "$ref": "#/$defs/verifiedUpdateCandidate" },
+        { "type": "null" }
+      ]
+    },
+    "missingEvidence": {
+      "type": "array",
+      "maxItems": 96,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/code" }
+    },
+    "allowedRepairActions": {
+      "type": "array",
+      "maxItems": 15,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "run-full-self-check",
+          "repair-wsl",
+          "restart-docker-engine",
+          "restart-sub2api",
+          "repair-service-binding",
+          "sign-in-admin",
+          "review-api-credentials",
+          "review-api-endpoint",
+          "reduce-request-size",
+          "review-account-pool",
+          "retry-after-backoff",
+          "retest-proxy",
+          "switch-network-mode",
+          "retry-upstream",
+          "export-support-bundle"
+        ]
+      }
+    },
+    "exclusions": { "$ref": "#/$defs/exclusions" }
+  },
+  "$defs": {
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:[._:-][a-z0-9]+)*$",
+      "maxLength": 128,
+      "not": {
+        "pattern": "(?:secret|token|cookie|password|passwd|authorization|bearer|api-key|apikey|private-key|prompt|request-body|response-body|raw-log)"
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "fault": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer", "code", "confidence"],
+      "properties": {
+        "layer": {
+          "enum": ["unknown", "desktop", "windows-network", "wsl", "docker", "compose", "containers", "service-http", "auth-ops", "account-pool", "proxy-local", "proxy-egress", "upstream", "update-integrity", "windows-wsl", "docker-compose", "sub2api-service", "authentication", "client-request", "proxy-network", "upstream-provider", "ambiguous"]
+        },
+        "code": { "$ref": "#/$defs/code" },
+        "confidence": { "enum": ["none", "low", "medium", "high"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "repositoryUrl", "appVersion", "channel", "commit", "tag", "releaseUrl", "sourceUrl", "builtAt", "verified", "missingEvidence", "validationIssues"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "repositoryUrl": { "const": "https://github.com/Ararataki-number-one/sub2api-desktop" },
+        "appVersion": { "type": "string", "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$", "maxLength": 64 },
+        "channel": { "enum": ["development", "release"] },
+        "commit": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "tag": { "anyOf": [{ "type": "string", "pattern": "^v(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$" }, { "type": "null" }] },
+        "releaseUrl": { "anyOf": [{ "type": "string", "pattern": "^https://github\\.com/Ararataki-number-one/sub2api-desktop/releases/tag/v[^/]+$" }, { "type": "null" }] },
+        "sourceUrl": { "anyOf": [{ "type": "string", "pattern": "^https://github\\.com/Ararataki-number-one/sub2api-desktop/tree/[0-9a-f]{40}$" }, { "type": "null" }] },
+        "builtAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "verified": { "type": "boolean" },
+        "missingEvidence": { "type": "array", "uniqueItems": true, "maxItems": 32, "items": { "$ref": "#/$defs/code" } },
+        "validationIssues": { "type": "array", "uniqueItems": true, "maxItems": 32, "items": { "$ref": "#/$defs/code" } }
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "platform", "architecture", "provenance"],
+      "properties": {
+        "name": { "const": "Sub2API Desktop" },
+        "version": { "type": "string", "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$", "maxLength": 64 },
+        "platform": { "enum": ["win32", "linux", "darwin", "unknown"] },
+        "architecture": { "enum": ["x64", "arm64", "ia32", "arm", "unknown"] },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "selfCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "depth", "status", "startedAt", "finishedAt", "durationMs", "checks"],
+      "properties": {
+        "id": { "anyOf": [{ "$ref": "#/$defs/code" }, { "type": "null" }] },
+        "depth": { "enum": ["quick", "full", "conversation", null] },
+        "status": { "enum": ["healthy", "degraded", "failed", "unavailable", "cancelled"] },
+        "startedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "finishedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "durationMs": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "checks": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/check" } }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "capability", "faultLayer", "status", "code", "confidence", "source", "durationMs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/code" },
+        "capability": { "anyOf": [{ "$ref": "#/$defs/code" }, { "type": "null" }] },
+        "faultLayer": { "$ref": "#/$defs/fault/properties/layer" },
+        "status": { "enum": ["pass", "warning", "fail", "unavailable", "skipped"] },
+        "code": { "$ref": "#/$defs/code" },
+        "confidence": { "enum": ["none", "low", "medium", "high"] },
+        "source": { "anyOf": [{ "$ref": "#/$defs/code" }, { "type": "null" }] },
+        "durationMs": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] }
+      }
+    },
+    "setupJournal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "state", "currentStep", "completedSteps", "failedStep", "resumeCount", "interruptionReason", "blockerCode", "lastTransitionAt"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "state": { "enum": ["not-started", "running", "paused", "blocked", "completed", "failed", "unavailable"] },
+        "currentStep": { "anyOf": [{ "$ref": "#/$defs/setupStep" }, { "type": "null" }] },
+        "completedSteps": { "type": "array", "uniqueItems": true, "maxItems": 18, "items": { "$ref": "#/$defs/setupStep" } },
+        "failedStep": { "anyOf": [{ "$ref": "#/$defs/setupStep" }, { "type": "null" }] },
+        "resumeCount": { "$ref": "#/$defs/nonNegativeInteger" },
+        "interruptionReason": { "enum": ["none", "uac", "windows-restart", "wsl-restart", "network", "user", "unknown"] },
+        "blockerCode": { "anyOf": [{ "$ref": "#/$defs/code" }, { "type": "null" }] },
+        "lastTransitionAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] }
+      }
+    },
+    "setupStep": { "enum": ["inventory", "check-windows", "enable-wsl", "waiting-reboot", "update-wsl", "install-managed-distro", "initialize-distro", "enable-systemd", "restart-distro", "install-base-tools", "install-docker-engine", "configure-docker-user", "start-and-verify-docker", "verify-network", "provision-sub2api", "verify-services", "waiting-account", "ready"] },
+    "nonNegativeInteger": { "type": "integer", "minimum": 0 },
+    "nullableBoolean": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] },
+    "nullableString": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observedAt", "desktopPhase", "windowsSupported", "rebootRequired", "firmwareVirtualizationEnabled", "slatSupported", "hypervisorPresent", "wslInstalled", "wslRuntimeReady", "wslVersionSupported", "wslVersion", "systemDriveFreeBytes", "userDataDriveFreeBytes", "distro", "distroReady", "dockerCliReady", "dockerDaemonReady", "composeReady", "projectFound", "postgresState", "redisState", "sub2apiState", "serviceHealth", "serviceHttpStatus", "networkMode", "clashPortReachable", "relayReady", "outboundReachable", "githubReachable", "registryReachable", "proxyCountryDisplayOnly", "imageVersion", "imageDigest", "imageRevision"],
+      "properties": {
+        "observedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "desktopPhase": { "enum": ["idle", "checking", "starting", "ready", "degraded", "error", "updating", "unknown"] },
+        "windowsSupported": { "$ref": "#/$defs/nullableBoolean" },
+        "rebootRequired": { "$ref": "#/$defs/nullableBoolean" },
+        "firmwareVirtualizationEnabled": { "$ref": "#/$defs/nullableBoolean" },
+        "slatSupported": { "$ref": "#/$defs/nullableBoolean" },
+        "hypervisorPresent": { "$ref": "#/$defs/nullableBoolean" },
+        "wslInstalled": { "$ref": "#/$defs/nullableBoolean" },
+        "wslRuntimeReady": { "$ref": "#/$defs/nullableBoolean" },
+        "wslVersionSupported": { "$ref": "#/$defs/nullableBoolean" },
+        "wslVersion": { "anyOf": [{ "type": "string", "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:\\.(?:0|[1-9]\\d*)){1,2}$", "maxLength": 64 }, { "type": "null" }] },
+        "systemDriveFreeBytes": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "userDataDriveFreeBytes": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "distro": { "anyOf": [{ "type": "string", "pattern": "^(?:Ubuntu(?:-\\d{2}\\.\\d{2})?|Debian(?: GNU/Linux)?)$" }, { "type": "null" }] },
+        "distroReady": { "$ref": "#/$defs/nullableBoolean" },
+        "dockerCliReady": { "$ref": "#/$defs/nullableBoolean" },
+        "dockerDaemonReady": { "$ref": "#/$defs/nullableBoolean" },
+        "composeReady": { "$ref": "#/$defs/nullableBoolean" },
+        "projectFound": { "$ref": "#/$defs/nullableBoolean" },
+        "postgresState": { "$ref": "#/$defs/containerState" },
+        "redisState": { "$ref": "#/$defs/containerState" },
+        "sub2apiState": { "$ref": "#/$defs/containerState" },
+        "serviceHealth": { "enum": ["healthy", "unhealthy", "unreachable", "unknown"] },
+        "serviceHttpStatus": { "anyOf": [{ "type": "integer", "minimum": 100, "maximum": 599 }, { "type": "null" }] },
+        "networkMode": { "enum": ["direct", "clash", "unknown"] },
+        "clashPortReachable": { "$ref": "#/$defs/nullableBoolean" },
+        "relayReady": { "$ref": "#/$defs/nullableBoolean" },
+        "outboundReachable": { "$ref": "#/$defs/nullableBoolean" },
+        "githubReachable": { "$ref": "#/$defs/nullableBoolean" },
+        "registryReachable": { "$ref": "#/$defs/nullableBoolean" },
+        "proxyCountryDisplayOnly": { "anyOf": [{ "type": "string", "pattern": "^[A-Z]{2,3}$" }, { "type": "null" }] },
+        "imageVersion": { "anyOf": [{ "type": "string", "pattern": "^(?:v)?(?:0|[1-9]\\d*)(?:\\.(?:0|[1-9]\\d*)){1,3}(?:[-+][0-9A-Za-z.-]+)?$" }, { "type": "null" }] },
+        "imageDigest": { "anyOf": [{ "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }, { "type": "null" }] },
+        "imageRevision": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{7,64}$" }, { "type": "null" }] }
+      }
+    },
+    "containerState": { "enum": ["running", "stopped", "missing", "unhealthy", "unknown"] },
+    "conversationFailure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observedAt", "endpointClass", "httpStatus", "safeCode", "errorClass", "requestIdHash"],
+      "properties": {
+        "observedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "endpointClass": { "enum": ["responses", "unknown"] },
+        "httpStatus": { "anyOf": [{ "type": "integer", "minimum": 100, "maximum": 599 }, { "type": "null" }] },
+        "safeCode": {
+          "anyOf": [
+            {
+              "enum": [
+                "http.400", "http.401", "http.403", "http.404", "http.405", "http.413", "http.422", "http.429", "http.500", "http.503",
+                "http.other-4xx", "http.other-5xx", "transport.timeout", "transport.connection-refused", "transport.connection-reset",
+                "transport.network-unreachable", "transport.aborted", "transport.failure"
+              ]
+            },
+            { "type": "null" }
+          ]
+        },
+        "errorClass": { "enum": ["service-unavailable", "rate-limited", "unauthorized", "forbidden", "timeout", "network", "service-error", "other-4xx", "other-5xx", "unknown"] },
+        "requestIdHash": { "anyOf": [{ "type": "string", "pattern": "^(?:sha256|hmac-sha256):[0-9a-f]{64}$" }, { "type": "null" }] }
+      }
+    },
+    "accountPool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "active", "activeAndSchedulable", "error", "expired", "rateLimited", "overloaded", "tempUnschedulable", "quotaExhausted", "concurrencySaturated"],
+      "properties": {
+        "total": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "active": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "activeAndSchedulable": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "error": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "expired": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "rateLimited": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "overloaded": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "tempUnschedulable": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "quotaExhausted": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "concurrencySaturated": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] }
+      }
+    },
+    "requestQuality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observedAt", "window", "requestCount", "successCount", "requestErrors", "healthScore", "slaPercent", "requestErrorRatePercent", "upstreamErrorRatePercent", "ttftP99Ms", "durationP99Ms", "thresholds", "statusCodeCounts", "errorCategoryCounts", "histogram", "missingEvidence", "collectionIssues", "breaches"],
+      "properties": {
+        "observedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "window": { "enum": ["5m", "15m", "1h", "24h", null] },
+        "requestCount": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "successCount": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "requestErrors": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+        "healthScore": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+        "slaPercent": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+        "requestErrorRatePercent": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+        "upstreamErrorRatePercent": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+        "ttftP99Ms": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "durationP99Ms": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] },
+        "thresholds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["healthScoreMin", "slaPercentMin", "requestErrorRatePercentMax", "upstreamErrorRatePercentMax", "ttftP99MsMax"],
+          "properties": {
+            "healthScoreMin": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+            "slaPercentMin": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+            "requestErrorRatePercentMax": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+            "upstreamErrorRatePercentMax": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }] },
+            "ttftP99MsMax": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] }
+          }
+        },
+        "statusCodeCounts": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "count"],
+            "properties": {
+              "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+              "count": { "$ref": "#/$defs/nonNegativeInteger" }
+            }
+          }
+        },
+        "errorCategoryCounts": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["category", "count"],
+            "properties": {
+              "category": { "enum": ["upstream", "client", "system", "other"] },
+              "count": { "$ref": "#/$defs/nonNegativeInteger" }
+            }
+          }
+        },
+        "histogram": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["totalRequests", "bucketCounts"],
+              "properties": {
+                "totalRequests": { "anyOf": [{ "$ref": "#/$defs/nonNegativeInteger" }, { "type": "null" }] },
+                "bucketCounts": {
+                  "type": "array",
+                  "maxItems": 128,
+                  "items": { "$ref": "#/$defs/nonNegativeInteger" }
+                }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "missingEvidence": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 4,
+          "items": { "enum": ["overview", "metric_thresholds", "error_distribution", "latency_histogram"] }
+        },
+        "collectionIssues": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "kind", "httpStatus"],
+            "properties": {
+              "source": { "enum": ["overview", "metric_thresholds", "error_distribution", "latency_histogram"] },
+              "kind": { "enum": ["timeout", "network_error", "http_status", "redirected", "cross_origin", "invalid_content_type", "response_too_large", "malformed_json", "invalid_shape"] },
+              "httpStatus": { "anyOf": [{ "type": "integer", "minimum": 100, "maximum": 599 }, { "type": "null" }] }
+            }
+          }
+        },
+        "breaches": { "type": "array", "uniqueItems": true, "maxItems": 16, "items": { "$ref": "#/$defs/code" } }
+      }
+    },
+    "verifiedUpdateCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tag", "commit", "dockerTag", "indexDigest", "platformDigest", "configDigest", "ociVersion", "ociRevision", "ociSource", "installable", "blockingReasons", "checkedAt"],
+      "properties": {
+        "tag": { "anyOf": [{ "type": "string", "pattern": "^v(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)$", "maxLength": 64 }, { "type": "null" }] },
+        "commit": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "dockerTag": { "anyOf": [{ "type": "string", "pattern": "^weishaw/sub2api:(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)$", "maxLength": 96 }, { "type": "null" }] },
+        "indexDigest": { "anyOf": [{ "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }, { "type": "null" }] },
+        "platformDigest": { "anyOf": [{ "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }, { "type": "null" }] },
+        "configDigest": { "anyOf": [{ "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }, { "type": "null" }] },
+        "ociVersion": { "anyOf": [{ "type": "string", "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)$", "maxLength": 64 }, { "type": "null" }] },
+        "ociRevision": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "ociSource": { "enum": ["https://github.com/Wei-Shaw/sub2api", null] },
+        "installable": { "type": "boolean" },
+        "blockingReasons": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 24,
+          "items": {
+            "enum": [
+              "candidate.tag-unavailable-or-invalid",
+              "candidate.commit-unavailable-or-invalid",
+              "candidate.docker-tag-unavailable-or-invalid",
+              "candidate.index-digest-unavailable-or-invalid",
+              "candidate.platform-digest-unavailable-or-invalid",
+              "candidate.config-digest-unavailable-or-invalid",
+              "candidate.oci-version-unavailable-or-invalid",
+              "candidate.oci-revision-unavailable-or-invalid",
+              "candidate.oci-source-unavailable-or-invalid",
+              "candidate.version-mismatch",
+              "candidate.revision-mismatch",
+              "candidate.source-mismatch",
+              "candidate.checked-at-unavailable",
+              "github.release-metadata-invalid",
+              "github.tag-commit-unverified",
+              "github.release-check-unavailable",
+              "docker.registry-unavailable",
+              "docker.image-metadata-invalid",
+              "docker.digest-mismatch",
+              "docker.platform-mismatch",
+              "oci.version-mismatch",
+              "oci.revision-mismatch",
+              "oci.source-mismatch",
+              "candidate.verification-failed"
+            ]
+          }
+        },
+        "checkedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "installable": { "const": true } }, "required": ["installable"] },
+          "then": {
+            "properties": {
+              "tag": { "type": "string" },
+              "commit": { "type": "string" },
+              "dockerTag": { "type": "string" },
+              "indexDigest": { "type": "string" },
+              "platformDigest": { "type": "string" },
+              "configDigest": { "type": "string" },
+              "ociVersion": { "type": "string" },
+              "ociRevision": { "type": "string" },
+              "ociSource": { "const": "https://github.com/Wei-Shaw/sub2api" },
+              "checkedAt": { "$ref": "#/$defs/timestamp" },
+              "blockingReasons": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "installable": { "const": false } }, "required": ["installable"] },
+          "then": { "properties": { "blockingReasons": { "minItems": 1 } } }
+        }
+      ]
+    },
+    "exclusions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chatHistory", "promptsAndResponses", "credentialsAndSessions", "accountDetails", "rawRequestAndErrorBodies", "rawContainerLogs", "localUserPaths"],
+      "properties": {
+        "chatHistory": { "const": true },
+        "promptsAndResponses": { "const": true },
+        "credentialsAndSessions": { "const": true },
+        "accountDetails": { "const": true },
+        "rawRequestAndErrorBodies": { "const": true },
+        "rawContainerLogs": { "const": true },
+        "localUserPaths": { "const": true }
+      }
+    }
+  }
+}

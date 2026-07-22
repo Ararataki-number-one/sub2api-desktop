@@ -2,14 +2,30 @@ import { app } from "electron";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { DesktopSettings } from "./types.js";
+import { migrateDesktopSettingsToV6, normalizeManagedDistroClaim } from "./desktop-settings-schema.js";
+import {
+  commitAtomicTextGeneration,
+  loadTextGeneration,
+  SerialMutationQueue,
+  type TextGeneration,
+} from "./atomic-settings-file.js";
+
+export type SettingsIntegrityState = "healthy" | "backup-recovered" | "generations-unavailable";
 
 function defaults(): DesktopSettings {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     setupComplete: false,
+    setupMode: "managed-wsl",
+    managedDistroClaimState: "unclaimed",
+    managedDistroInstallId: "",
+    managedDistroRegistrationId: "",
     distro: "Ubuntu",
     projectDir: "~/sub2api-deploy",
     serviceUrl: "http://127.0.0.1:8080/admin/ops",
+    servicePort: 8080,
+    apiGatewayEnabled: true,
+    apiGatewayPort: 18080,
     networkMode: "direct",
     proxyPort: 7897,
     relayPort: 17897,
@@ -47,43 +63,46 @@ function validateServiceUrl(value: string): string {
 export class SettingsStore {
   readonly dataDir: string;
   private readonly file: string;
+  private readonly backupFile: string;
   private settings: DesktopSettings = defaults();
-  private recovered = false;
+  private integrityState: SettingsIntegrityState = "healthy";
+  private readonly mutationQueue = new SerialMutationQueue();
 
   constructor() {
     this.dataDir = app.getPath("userData");
     this.file = path.join(this.dataDir, "settings.json");
+    this.backupFile = path.join(this.dataDir, "settings.json.bak");
   }
 
   async init(): Promise<void> {
     await fs.mkdir(this.dataDir, { recursive: true });
-    try {
-      const parsed = JSON.parse(await fs.readFile(this.file, "utf8")) as Partial<DesktopSettings>;
-      const migration: Partial<DesktopSettings> = parsed.schemaVersion === 5
-        ? parsed
-        : {
-            ...parsed,
-            schemaVersion: 5,
-            setupComplete: parsed.setupComplete ?? true,
-            networkMode: parsed.networkMode ?? "clash",
-            autoCheckUpdates: parsed.autoCheckUpdates ?? true,
-            aggregateRequestDiagnostics: true,
-            autoStart: parsed.autoStart ?? true,
-            updateManifestUrl: "",
-          };
-      this.settings = this.normalize(migration);
-      if (parsed.schemaVersion !== 5) {
-        await this.persist();
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        await this.persist();
-        return;
-      }
-      // A hand-edited or stale settings file must never reach the WSL command layer.
-      this.recovered = true;
+    const primaryExists = await fs.stat(this.file).then(() => true, () => false);
+    const backupExists = await fs.stat(this.backupFile).then(() => true, () => false);
+    if (!primaryExists && !backupExists) {
       this.settings = defaults();
-      await this.persist();
+      await this.persist(this.settings);
+      return;
+    }
+    let loaded: TextGeneration<{ settings: DesktopSettings; migrationRequired: boolean }>;
+    try {
+      loaded = await loadTextGeneration(this.file, this.backupFile, (raw) => {
+        const parsed = JSON.parse(raw) as Partial<DesktopSettings> & Record<string, unknown>;
+        return {
+          settings: this.normalize(migrateDesktopSettingsToV6(parsed)),
+          migrationRequired: parsed.schemaVersion !== 6,
+        };
+      });
+    } catch {
+      // Preserve both failed generations for diagnostics. Defaults are read-only
+      // in this state, so they can never become a new ownership claim by accident.
+      this.integrityState = "generations-unavailable";
+      this.settings = defaults();
+      return;
+    }
+    this.settings = loaded.value.settings;
+    this.integrityState = loaded.source === "backup" ? "backup-recovered" : "healthy";
+    if (loaded.value.migrationRequired) {
+      await this.persist(this.settings, this.settings);
     }
   }
 
@@ -96,26 +115,31 @@ export class SettingsStore {
   }
 
   wasRecovered(): boolean {
-    return this.recovered;
+    return this.integrityState !== "healthy";
+  }
+
+  getIntegrityState(): SettingsIntegrityState {
+    return this.integrityState;
+  }
+
+  assertMutationsAllowed(): void {
+    if (this.integrityState === "generations-unavailable") {
+      throw new Error("settings-generations-unavailable");
+    }
   }
 
   async save(input: DesktopSettings): Promise<DesktopSettings> {
-    this.settings = this.normalize({ ...input, setupComplete: true });
-    await this.persist();
-    return this.get();
+    return this.enqueueMutation(() => this.normalize({ ...input, setupComplete: true }));
   }
 
   async saveDraft(input: DesktopSettings): Promise<DesktopSettings> {
-    this.settings = this.normalize({ ...input, setupComplete: false });
-    await this.persist();
-    return this.get();
+    return this.enqueueMutation(() => this.normalize({ ...input, setupComplete: false }));
   }
 
   async completeSetup(): Promise<DesktopSettings> {
-    if (this.settings.setupComplete) return this.get();
-    this.settings = this.normalize({ ...this.settings, setupComplete: true });
-    await this.persist();
-    return this.get();
+    return this.enqueueMutation((current) => current.setupComplete
+      ? null
+      : this.normalize({ ...current, setupComplete: true }));
   }
 
   validate(input: DesktopSettings): DesktopSettings {
@@ -135,12 +159,30 @@ export class SettingsStore {
       throw new Error("Clash Verge 路径无效");
     }
     if (!(["direct", "clash"] as const).includes(merged.networkMode)) throw new Error("网络模式无效");
+    const servicePort = validatePort(Number(merged.servicePort || 8080), "Sub2API 服务端口");
+    const apiGatewayPort = validatePort(Number(merged.apiGatewayPort || 18080), "对话观察端口");
+    if (servicePort === apiGatewayPort) throw new Error("Sub2API 服务端口和对话观察端口不能相同");
+    const setupMode = merged.setupMode === "managed-wsl" ? "managed-wsl" : "existing-wsl";
+    const claim = normalizeManagedDistroClaim({
+      setupMode,
+      distro,
+      managedDistroClaimState: merged.managedDistroClaimState,
+      managedDistroInstallId: merged.managedDistroInstallId,
+      managedDistroRegistrationId: merged.managedDistroRegistrationId,
+    });
     return {
-      schemaVersion: 5,
+      schemaVersion: 6,
       setupComplete: merged.setupComplete === true,
+      setupMode,
+      managedDistroClaimState: claim.state,
+      managedDistroInstallId: claim.installId,
+      managedDistroRegistrationId: claim.registrationId,
       distro,
       projectDir,
       serviceUrl: validateServiceUrl(String(merged.serviceUrl)),
+      servicePort,
+      apiGatewayEnabled: merged.apiGatewayEnabled === true,
+      apiGatewayPort,
       networkMode: merged.networkMode,
       proxyPort: validatePort(Number(merged.proxyPort), "Clash 端口"),
       relayPort: validatePort(Number(merged.relayPort), "中转端口"),
@@ -153,10 +195,25 @@ export class SettingsStore {
     };
   }
 
-  private async persist(): Promise<void> {
-    const temp = `${this.file}.tmp`;
-    await fs.writeFile(temp, JSON.stringify(this.settings, null, 2), "utf8");
-    await fs.rm(this.file, { force: true });
-    await fs.rename(temp, this.file);
+  private async persist(next: DesktopSettings, previous?: DesktopSettings): Promise<void> {
+    const serialized = `${JSON.stringify(next, null, 2)}\n`;
+    JSON.parse(serialized);
+    const previousSerialized = previous ? `${JSON.stringify(previous, null, 2)}\n` : undefined;
+    await commitAtomicTextGeneration(this.file, this.backupFile, serialized, previousSerialized);
+  }
+
+  private enqueueMutation(
+    createNext: (current: Readonly<DesktopSettings>) => DesktopSettings | null,
+  ): Promise<DesktopSettings> {
+    return this.mutationQueue.run(async () => {
+      this.assertMutationsAllowed();
+      const previous = this.settings;
+      const next = createNext(Object.freeze({ ...previous }));
+      if (!next) return this.get();
+      await this.persist(next, previous);
+      this.settings = next;
+      this.integrityState = "healthy";
+      return this.get();
+    });
   }
 }

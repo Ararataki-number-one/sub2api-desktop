@@ -1,9 +1,184 @@
+export type SetupMode = "managed-wsl" | "existing-wsl";
+export type ManagedDistroClaimState = "unclaimed" | "pending" | "owned";
+
+export type SetupStepId =
+  | "inventory"
+  | "check-windows"
+  | "enable-wsl"
+  | "waiting-reboot"
+  | "update-wsl"
+  | "install-managed-distro"
+  | "initialize-distro"
+  | "enable-systemd"
+  | "restart-distro"
+  | "install-base-tools"
+  | "install-docker-engine"
+  | "configure-docker-user"
+  | "start-and-verify-docker"
+  | "verify-network"
+  | "provision-sub2api"
+  | "verify-services"
+  | "waiting-account"
+  | "ready";
+export type SetupPhase = SetupStepId;
+
+export type SetupStepStatus =
+  | "pending"
+  | "running"
+  | "waiting-reboot"
+  | "waiting-user"
+  | "succeeded"
+  | "failed"
+  | "skipped";
+
+export interface SetupFailure {
+  code: string;
+  layer: FaultLayer;
+  message: string;
+  retryable: boolean;
+  requiresReboot: boolean;
+  remediationActionIds: string[];
+}
+
+export interface SetupStepRecord {
+  id: SetupStepId;
+  status: SetupStepStatus;
+  attempt: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  message: string;
+  failure: SetupFailure | null;
+}
+
+export interface SetupJournalV1 {
+  schemaVersion: 1;
+  id: string;
+  mode: SetupMode;
+  distro: string;
+  projectDir: string;
+  createdAt: string;
+  updatedAt: string;
+  currentStep: SetupStepId;
+  status: "idle" | "running" | "waiting-reboot" | "waiting-user" | "failed" | "succeeded" | "cancelled";
+  steps: SetupStepRecord[];
+  lastFailure: SetupFailure | null;
+  ownershipMarker: string;
+}
+
+export interface SetupProgress {
+  journal: SetupJournalV1;
+  step: SetupStepRecord;
+}
+
+export interface ApiObservation {
+  availability: "observed" | "unavailable";
+  transport: "direct" | "observation-gateway" | "unknown";
+  method: "POST" | "unknown";
+  routeClass: "responses" | "health" | "unknown";
+  statusCode: number | null;
+  safeErrorCode: string | null;
+  durationMs: number | null;
+  ttftMs: number | null;
+  streamingStarted: boolean | null;
+  retryAfterBucket: "none" | "short" | "long" | "unknown";
+  requestIdHmac: string | null;
+  observedAt: string | null;
+}
+
+export type ConversationFaultLayer =
+  | "windows-wsl"
+  | "docker-compose"
+  | "sub2api-service"
+  | "authentication"
+  | "client-request"
+  | "account-pool"
+  | "proxy-network"
+  | "upstream-provider"
+  | "ambiguous";
+
+export interface ConversationFailureDiagnosis {
+  schemaVersion: 1;
+  incidentId: string;
+  incidentKind?: "codex-conversation-failure";
+  privacyLevel?: "metadata-only";
+  primaryLayer?: FaultLayer | ConversationFaultLayer;
+  faultLayer?: ConversationFaultLayer;
+  code?: string;
+  faultCode?: string;
+  confidence: "low" | "medium" | "high";
+  noviceTitle?: string;
+  noviceExplanation?: string;
+  nextStep?: string;
+  recoveryPolicy?: RecoveryPolicy;
+  observation?: ApiObservation;
+  evidenceRefs?: string[];
+  ruledOutRefs?: string[];
+  remediationActionIds?: string[];
+  httpStatus?: number | null;
+  http503Kind?: "service" | "account" | "proxy" | "upstream" | "ambiguous" | null;
+  summary?: string;
+  reasonCodes?: readonly string[];
+  recommendedActionIds?: readonly string[];
+}
+
+export type RemediationActionId =
+  | "run-full-self-check"
+  | "repair-wsl"
+  | "restart-docker-engine"
+  | "restart-sub2api"
+  | "repair-service-binding"
+  | "sign-in-admin"
+  | "review-api-credentials"
+  | "review-api-endpoint"
+  | "reduce-request-size"
+  | "review-account-pool"
+  | "retry-after-backoff"
+  | "retest-proxy"
+  | "switch-network-mode"
+  | "retry-upstream"
+  | "export-support-bundle"
+  | "start-wsl"
+  | "start-docker-daemon"
+  | "start-compose-project"
+  | "rebuild-proxy-relay"
+  | "restart-sub2api-app"
+  | "normalize-local-endpoint"
+  | "regenerate-ccswitch-config"
+  | "rerun-setup";
+
+export interface FixProposalV1 {
+  schemaVersion: 1;
+  reportId: string;
+  reportSha256: string;
+  expectedFaultCode: string;
+  actionId: RemediationActionId;
+  parameters: Record<string, never>;
+}
+
+export interface BuildProvenance {
+  appVersion: string;
+  repository: string;
+  sourceCommit: string;
+  releaseTag: string;
+  sourceUrl: string;
+  releaseUrl: string;
+  channel: "stable" | "prerelease" | "development";
+  signed: boolean;
+}
+
 export interface DesktopSettings {
-  schemaVersion: 5;
+  schemaVersion: 6;
   setupComplete: boolean;
+  setupMode: SetupMode;
+  managedDistroClaimState: ManagedDistroClaimState;
+  managedDistroInstallId: string;
+  managedDistroRegistrationId: string;
   distro: string;
   projectDir: string;
   serviceUrl: string;
+  servicePort: number;
+  apiGatewayEnabled: boolean;
+  apiGatewayPort: number;
   networkMode: "direct" | "clash";
   proxyPort: number;
   relayPort: number;
@@ -21,6 +196,10 @@ export interface RuntimeStatus {
   distro: string;
   projectFound: boolean;
   dockerReady: boolean;
+  postgresRunning: boolean;
+  postgresHealth: string;
+  redisRunning: boolean;
+  redisHealth: string;
   containerRunning: boolean;
   containerHealth: string;
   gateway: string;
@@ -42,6 +221,8 @@ export interface RuntimeStatus {
   operationJournalBackupPath: string;
   operationJournalSafetyBackupPath: string;
   updatedAt: string;
+  setupPhase?: SetupPhase;
+  setupMessage?: string;
 }
 
 export interface ManagerEvent {
@@ -73,6 +254,12 @@ export interface PreflightCheck {
 }
 
 export type EnvironmentInstallActionId =
+  | "auto-setup"
+  | "resume-setup"
+  | "install-wsl"
+  | "install-managed-distro"
+  | "install-docker-engine"
+  | "repair-docker"
   | "open-wsl-install"
   | "open-docker-engine-install"
   | "open-docker-compose-install"
@@ -173,7 +360,14 @@ export type Capability =
   | "upstream-quality"
   | "github-release"
   | "docker-image"
-  | "update-lock";
+  | "update-lock"
+  | "api-gateway"
+  | "api-client-config"
+  | "api-route"
+  | "api-auth"
+  | "api-request"
+  | "model-routing"
+  | "provider-dispatch";
 
 export type FaultLayer =
   | "desktop"
@@ -188,7 +382,8 @@ export type FaultLayer =
   | "proxy-local"
   | "proxy-egress"
   | "upstream"
-  | "update-integrity";
+  | "update-integrity"
+  | ConversationFaultLayer;
 
 export type RecoveryPolicy =
   | "none"
@@ -275,7 +470,14 @@ export interface AccountHealthSnapshot extends Record<string, unknown> {
 export interface DiagnosticReportResult {
   path: string;
   source: "automatic" | "current";
+  format?: "markdown-v3" | "support-bundle-v4";
+  reportId?: string;
+  sha256?: string;
+  archiveSha256?: string;
+  bytes?: number;
 }
+
+export type DiagnosticReportScope = "latest" | "conversation" | "setup" | "request-quality";
 
 export interface BootstrapData {
   appVersion: string;
@@ -285,6 +487,7 @@ export interface BootstrapData {
   safeTestMode: boolean;
   firstRun: boolean;
   settingsRecovered: boolean;
+  settingsIntegrityState: "healthy" | "backup-recovered" | "generations-unavailable";
   distros: string[];
   clientUpdateConfigured: boolean;
   clientUpdateSource: "custom" | "embedded" | "none";
@@ -293,6 +496,9 @@ export interface BootstrapData {
   preflight: PreflightResult | null;
   lastSelfCheck: SelfCheckRun | null;
   accountHealth: AccountHealthSnapshot | null;
+  setupJournal: SetupJournalV1 | null;
+  conversationDiagnosis: ConversationFailureDiagnosis | null;
+  buildProvenance: BuildProvenance;
 }
 
 export interface OfficialReleaseInfo {

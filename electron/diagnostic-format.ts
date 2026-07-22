@@ -15,6 +15,7 @@ import type {
   OpsEvidenceSource,
 } from "./ops-metrics-service.js";
 import type { AccountHealthSnapshotV1 } from "./account-health-service.js";
+import type { BuildProvenance, ConversationFailureDiagnosis, SetupJournalV1 } from "./types.js";
 
 export type { IncidentSnapshotV2 } from "./ops-metrics-service.js";
 
@@ -32,6 +33,10 @@ export interface DiagnosticSnapshot {
   accountHealth?: AccountHealthSnapshotV1 | null;
   selfCheck?: unknown;
   verifiedRelease?: VerifiedUpstreamRelease | null;
+  setupJournal?: SetupJournalV1 | null;
+  conversationDiagnosis?: ConversationFailureDiagnosis | null;
+  buildProvenance?: BuildProvenance;
+  apiObservation?: unknown;
 }
 
 const INCIDENT_BREACHES = new Set<IncidentBreach>([

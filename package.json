@@ -1,11 +1,11 @@
 {
   "name": "sub2api-desktop",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Lightweight unofficial Windows desktop manager for Sub2API in WSL",
   "author": "ZQY",
   "engines": {
-    "node": ">=22.12 <25",
+    "node": ">=22.13 <25",
     "pnpm": "11.9.0"
   },
   "packageManager": "pnpm@11.9.0",
@@ -22,6 +22,7 @@
     "test:ci": "pnpm test && pnpm test:integration:safe",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
     "generate:update-manifest": "node scripts/generate-update-manifest.mjs",
+    "stamp:build-info": "node scripts/stamp-build-info.mjs",
     "verify:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1",
     "dist": "pnpm build && electron-builder --win nsis portable --x64",
     "dist:share": "pnpm dist && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-share.ps1 && pnpm verify:release"
@@ -63,6 +64,34 @@
       {
         "from": "resources/sub2api-manager.sh",
         "to": "sub2api-manager.sh"
+      },
+      {
+        "from": "resources/setup-runtime.sh",
+        "to": "setup-runtime.sh"
+      },
+      {
+        "from": "resources/setup-policy.json",
+        "to": "setup-policy.json"
+      },
+      {
+        "from": "resources/build-info.json",
+        "to": "build-info.json"
+      },
+      {
+        "from": "resources/diagnostic-codebook.json",
+        "to": "diagnostic-codebook.json"
+      },
+      {
+        "from": "resources/remediation-policy.json",
+        "to": "remediation-policy.json"
+      },
+      {
+        "from": "docs/schemas/diagnostic-bundle-v4.schema.json",
+        "to": "docs/schemas/diagnostic-bundle-v4.schema.json"
+      },
+      {
+        "from": "docs/AI_HANDOFF.md",
+        "to": "docs/AI_HANDOFF.md"
       },
       {
         "from": "resources/upstream-compatibility.json",

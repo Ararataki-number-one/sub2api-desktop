@@ -19,6 +19,9 @@ UPDATE_CONFIG_DIGEST="${13:-}"
 UPDATE_COMMIT="${14:-}"
 UPDATE_SOURCE="${15:-}"
 MANAGEMENT_URL="${16:-http://127.0.0.1:8080/admin/ops}"
+UPSTREAM_PROXY_HOST="${17:-none}"
+UPSTREAM_PROXY_PORT="${18:-0}"
+UPSTREAM_PROXY_URL="http://$UPSTREAM_PROXY_HOST:$UPSTREAM_PROXY_PORT"
 MANAGED_DIR="$HOME/.local/share/sub2api-desktop"
 OVERRIDE_FILE="$MANAGED_DIR/compose.override.yml"
 IMAGE_LOCK_FILE="$MANAGED_DIR/image-lock.tsv"
@@ -69,6 +72,19 @@ LOCK_PROJECT_PATH=""
 
 sanitize() {
   printf '%s' "$1" | tr '\t\r\n' '   '
+}
+
+private_ipv4() {
+  local first second third fourth
+  IFS=. read -r first second third fourth <<<"$1"
+  [[ "$first" =~ ^[0-9]{1,3}$ && "$second" =~ ^[0-9]{1,3}$ && "$third" =~ ^[0-9]{1,3}$ && "$fourth" =~ ^[0-9]{1,3}$ ]] || return 1
+  first=$((10#$first)); second=$((10#$second)); third=$((10#$third)); fourth=$((10#$fourth))
+  (( first <= 255 && second <= 255 && third <= 255 && fourth <= 255 )) || return 1
+  (( first == 10 )) || (( first == 172 && second >= 16 && second <= 31 )) || (( first == 192 && second == 168 ))
+}
+
+valid_port() {
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
 }
 
 event() {
@@ -383,7 +399,7 @@ relay_unit_matches() {
   socat_path="$(command -v socat 2>/dev/null || true)"
   [[ -n "$socat_path" ]] || return 1
   grep -Fxq \
-    "ExecStart=$socat_path TCP-LISTEN:$RELAY_PORT,bind=$GATEWAY,reuseaddr,fork TCP:127.0.0.1:$PROXY_PORT" \
+    "ExecStart=$socat_path TCP-LISTEN:$RELAY_PORT,bind=$GATEWAY,reuseaddr,fork TCP:$UPSTREAM_PROXY_HOST:$UPSTREAM_PROXY_PORT" \
     "$RELAY_UNIT_FILE"
 }
 
@@ -418,7 +434,7 @@ Description=Sub2API Desktop Docker-to-Clash relay
 
 [Service]
 Type=simple
-ExecStart=$socat_path TCP-LISTEN:$RELAY_PORT,bind=$GATEWAY,reuseaddr,fork TCP:127.0.0.1:$PROXY_PORT
+ExecStart=$socat_path TCP-LISTEN:$RELAY_PORT,bind=$GATEWAY,reuseaddr,fork TCP:$UPSTREAM_PROXY_HOST:$UPSTREAM_PROXY_PORT
 Restart=always
 RestartSec=1s
 KillMode=control-group
@@ -855,7 +871,7 @@ download_verified() {
   local url="$1" target="$2" expected_sha="$3" actual_sha
   local proxy_args=()
   if [[ "$NETWORK_MODE" == "clash" ]]; then
-    proxy_args=(-x "http://127.0.0.1:$PROXY_PORT")
+    proxy_args=(-x "$UPSTREAM_PROXY_URL")
   fi
   curl "${proxy_args[@]}" --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --fail --location --silent --show-error --max-filesize 1048576 \
@@ -881,7 +897,7 @@ direct_management_page() {
 proxy_country() {
   local country
   country="$(curl -fsS --connect-timeout 4 --max-time 12 \
-    -x "http://127.0.0.1:$PROXY_PORT" \
+    -x "$UPSTREAM_PROXY_URL" \
     https://ipinfo.io/country 2>/dev/null | tr -d '\r\n ' | head -c 16)" || return 1
   [[ "$country" =~ ^[A-Za-z]{2}$ ]] || return 1
   printf '%s\n' "${country^^}"
@@ -890,7 +906,7 @@ proxy_country() {
 proxy_outbound_ready() {
   local status
   status="$(curl -sS --connect-timeout 5 --max-time 15 \
-    -x "http://127.0.0.1:$PROXY_PORT" -o /dev/null -w '%{http_code}' \
+    -x "$UPSTREAM_PROXY_URL" -o /dev/null -w '%{http_code}' \
     "$PROXY_CHECK_URL" 2>/dev/null)" || return 1
   [[ "$status" == "204" ]]
 }
@@ -956,7 +972,7 @@ ensure_runtime() {
 
   local country=""
   if [[ "$NETWORK_MODE" == "clash" ]]; then
-    proxy_outbound_ready || fail 24 "WSL 无法通过 127.0.0.1:$PROXY_PORT 使用 Clash 访问 HTTPS"
+    proxy_outbound_ready || fail 24 "WSL 无法通过客户端验证的 Clash 代理桥访问 HTTPS"
     country="$(proxy_country || true)"
     if [[ -n "$country" ]]; then
       event progress "Clash HTTPS 出口检查通过 ($country)"
@@ -999,6 +1015,7 @@ ensure_runtime() {
 
 collect_status() {
   local project_found=false docker_ok=false running=false health="missing"
+  local postgres_running=false postgres_health="missing" redis_running=false redis_health="missing"
   local gateway="" relay=false country="" service=false network_reachable=false image="" image_id=""
   local image_version="" image_revision="" operation="" operation_phase="" operation_warning=""
   local locked_version="" locked_reference="" locked_digest="" locked_revision="" update_consistency="unlocked"
@@ -1018,6 +1035,17 @@ collect_status() {
     fi
     if docker_ready; then
       docker_ok=true
+      local dependency_id
+      dependency_id="$(compose_base_timed 8 ps -q postgres 2>/dev/null | head -n1 | tr -d '\r' || true)"
+      if [[ -n "$dependency_id" ]]; then
+        postgres_running="$(docker inspect "$dependency_id" --format '{{.State.Running}}' 2>/dev/null || printf false)"
+        postgres_health="$(docker inspect "$dependency_id" --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null || printf missing)"
+      fi
+      dependency_id="$(compose_base_timed 8 ps -q redis 2>/dev/null | head -n1 | tr -d '\r' || true)"
+      if [[ -n "$dependency_id" ]]; then
+        redis_running="$(docker inspect "$dependency_id" --format '{{.State.Running}}' 2>/dev/null || printf false)"
+        redis_health="$(docker inspect "$dependency_id" --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null || printf missing)"
+      fi
       if container_exists; then
         get_gateway || true
         gateway="$GATEWAY"
@@ -1061,6 +1089,10 @@ collect_status() {
   fi
   kv projectFound "$project_found"
   kv dockerReady "$docker_ok"
+  kv postgresRunning "$postgres_running"
+  kv postgresHealth "$postgres_health"
+  kv redisRunning "$redis_running"
+  kv redisHealth "$redis_health"
   kv containerRunning "$running"
   kv containerHealth "$health"
   kv gateway "$gateway"
@@ -1108,7 +1140,7 @@ action_startup() {
 
   get_gateway || fail 23 "无法读取已有 Sub2API 容器的 Docker 网关"
   if [[ "$NETWORK_MODE" == "clash" ]]; then
-    proxy_outbound_ready || fail 24 "WSL 无法通过 127.0.0.1:$PROXY_PORT 使用 Clash 访问 HTTPS"
+    proxy_outbound_ready || fail 24 "WSL 无法通过客户端验证的 Clash 代理桥访问 HTTPS"
     country="$(proxy_country || true)"
     if [[ -n "$country" ]]; then
       event progress "Clash HTTPS 出口检查通过 ($country)"
@@ -1828,6 +1860,16 @@ if [[ "$NETWORK_MODE" == "clash" ]]; then
   fi
   if ! [[ "$RELAY_PORT" =~ ^[0-9]+$ ]] || ! (( RELAY_PORT >= 1 && RELAY_PORT <= 65535 )); then
     event error "中转端口无效"
+    exit 64
+  fi
+  if ! { [[ "$UPSTREAM_PROXY_HOST" == "127.0.0.1" ]] || private_ipv4 "$UPSTREAM_PROXY_HOST"; } \
+    || ! valid_port "$UPSTREAM_PROXY_PORT"; then
+    event error "客户端验证的 WSL 代理端点无效"
+    exit 64
+  fi
+else
+  if [[ "$UPSTREAM_PROXY_HOST" != "none" || "$UPSTREAM_PROXY_PORT" != "0" ]]; then
+    event error "直连模式不允许代理端点"
     exit 64
   fi
 fi

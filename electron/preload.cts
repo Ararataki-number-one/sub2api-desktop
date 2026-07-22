@@ -8,6 +8,7 @@ import type {
   BackupInfo,
   BackupCleanupPreview,
   DiagnosticReportResult,
+  DiagnosticReportScope,
   EnvironmentActionResult,
   EnvironmentInstallActionId,
   PreflightResult,
@@ -17,6 +18,9 @@ import type {
   SelfCheckDepth,
   SelfCheckProgress,
   SelfCheckRun,
+  SetupJournalV1,
+  SetupProgress,
+  ConversationFailureDiagnosis,
 } from "./types.js";
 
 const api = {
@@ -34,8 +38,12 @@ const api = {
   runSelfCheck: (depth: SelfCheckDepth): Promise<SelfCheckRun> => ipcRenderer.invoke("desktop:selfCheck", depth),
   runEnvironmentAction: (actionId: EnvironmentInstallActionId): Promise<EnvironmentActionResult> =>
     ipcRenderer.invoke("desktop:environmentAction", actionId),
-  exportDiagnosticReport: (): Promise<DiagnosticReportResult> =>
-    ipcRenderer.invoke("desktop:exportDiagnosticReport"),
+  setupStatus: (): Promise<SetupJournalV1 | null> => ipcRenderer.invoke("desktop:setupStatus"),
+  startSetup: (): Promise<SetupJournalV1> => ipcRenderer.invoke("desktop:setupStart"),
+  resumeSetup: (): Promise<SetupJournalV1> => ipcRenderer.invoke("desktop:setupResume"),
+  runConversationCheck: (): Promise<ConversationFailureDiagnosis> => ipcRenderer.invoke("desktop:conversationCheck"),
+  exportDiagnosticReport: (scope: DiagnosticReportScope = "latest"): Promise<DiagnosticReportResult> =>
+    ipcRenderer.invoke("desktop:exportDiagnosticReport", scope),
   listBackups: (): Promise<BackupInfo[]> => ipcRenderer.invoke("desktop:listBackups"),
   previewBackupCleanup: (): Promise<BackupCleanupPreview> => ipcRenderer.invoke("desktop:previewBackupCleanup"),
   cleanupBackups: (): Promise<ActionResult> => ipcRenderer.invoke("desktop:cleanupBackups"),
@@ -73,6 +81,16 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, result: SelfCheckRun) => callback(result);
     ipcRenderer.on("desktop:selfCheckResult", listener);
     return () => ipcRenderer.removeListener("desktop:selfCheckResult", listener);
+  },
+  onSetupProgress: (callback: (progress: SetupProgress) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: SetupProgress) => callback(progress);
+    ipcRenderer.on("desktop:setupProgress", listener);
+    return () => ipcRenderer.removeListener("desktop:setupProgress", listener);
+  },
+  onConversationDiagnosis: (callback: (diagnosis: ConversationFailureDiagnosis | null) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, diagnosis: ConversationFailureDiagnosis | null) => callback(diagnosis);
+    ipcRenderer.on("desktop:conversationDiagnosis", listener);
+    return () => ipcRenderer.removeListener("desktop:conversationDiagnosis", listener);
   },
 };
 

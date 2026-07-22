@@ -2,9 +2,13 @@
 
 This document is for maintainers publishing a shareable Windows release. Sub2API Desktop is an independent community client and must not be described as an official Sub2API application.
 
-## Current 0.5.0 distribution state
+## Current 0.6.0 distribution state
 
-Version 0.5.0 is an unsigned test build. `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish an update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
+Version 0.6.0 is an unsigned test build. The public maintainer repository is `https://github.com/Ararataki-number-one/sub2api-desktop`; `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish a desktop update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
+
+The repository does not yet declare a license for the desktop client's own source code. Third-party notices do not grant a license to this repository. Treat redistribution and derivative-work permission as unresolved until the maintainer deliberately selects and adds a client license; do not infer one from the Sub2API upstream license.
+
+The tag workflow must run `scripts/stamp-build-info.mjs` before compilation. A release build is valid only when `resources/build-info.json`, packaged `build-info.json`, `BUILD-INFO.txt`, the Git tag, and `package.json` agree on the public repository, exact 40-character commit, version, tag, Release URL, source URL, and timestamp. Development provenance with null commit/tag fields must never be published as a tagged Release.
 
 ## Release policy
 
@@ -12,13 +16,13 @@ Version 0.5.0 is an unsigned test build. `resources/release-channel.json` retain
 - Publish immutable artifacts. Never replace a file under an existing tag while keeping the same filename and version.
 - Use GitHub Releases as the public distribution page and source of release notes.
 - State whether the build is Authenticode-signed. Do not describe an unsigned build as trusted or verified merely because a SHA-256 file is present.
-- Do not bundle Sub2API, WSL, Docker, Docker Desktop, Clash, CC Switch, `socat`, accounts, API keys, proxy profiles, or subscriptions.
+- Do not bundle Sub2API, WSL, Docker, Docker Desktop, Clash, CC Switch, `socat`, container images, accounts, API keys, proxy profiles, or subscriptions. Managed setup may download allowlisted components from fixed official sources after UAC confirmation; that is not permission to add arbitrary installers or URLs.
 - Preserve the non-official-client notice and link to the Sub2API upstream and LGPL-3.0 license in every public release.
 
 ## Prerequisites
 
 - A clean Windows build machine or ephemeral Windows CI runner.
-- Node.js `>=22.12 <25` and exactly `pnpm@11.9.0`, matching `package.json`.
+- Node.js `>=22.13 <25` and exactly `pnpm@11.9.0`, matching `package.json`.
 - A clean checkout of the release tag.
 - For signed releases, an Authenticode certificate from a publicly trusted provider or a configured trusted signing service.
 - GitHub permission to create a draft release and upload assets.
@@ -32,7 +36,8 @@ Before tagging a release:
 1. Update the version in `package.json`, then run the pinned package manager so any importer metadata in the lockfile remains synchronized.
 2. Update `CHANGELOG.md` with user-visible changes, upgrade notes, and known limitations.
 3. Confirm that `README.md`, both quick-start guides, and `THIRD_PARTY_NOTICES.md` still match the product and bundled dependencies.
-4. Commit the release metadata, then create an annotated tag only after all checks pass.
+4. Confirm the setup policy, runtime script digest, diagnostic codebook, remediation policy, v4 schema, AI handoff, support, and security documents match the code being released.
+5. Commit and merge the release metadata to `main`, then create an annotated tag only after all checks pass. Release CI requires the annotated tag to resolve to checked-out `HEAD` and requires that commit to be reachable from `origin/main`; it refuses lightweight, detached, or branch-only tags.
 
 ## Build and test
 
@@ -47,7 +52,7 @@ pnpm dist:share
 
 `pnpm test:ci` runs the unit suite and the project-local `playwright-core` first-run Electron integration test. It uses an isolated user-data directory and safe-test mode, so it does not start WSL, Docker, Clash, or an existing Sub2API deployment.
 
-`pnpm dist:share` uses `scripts/build-share.ps1` and then the same `scripts/verify-release.ps1` used by release CI. The verifier boots the unpacked application in safe mode; checks the required upstream-verification, metrics, manager, policy, notice, and guide files; restricts the ASAR to compiled application output and package metadata; rejects source maps, sensitive/source-only paths, and the disabled desktop updater; expands the Share ZIP; and recomputes the root, version-directory, and ZIP-internal SHA-256 manifests. A release candidate is invalid if any one of these checks fails.
+`pnpm dist:share` uses `scripts/build-share.ps1` and then the same `scripts/verify-release.ps1` used by release CI. The verifier boots the unpacked application in safe mode; checks exact copies of the setup runtime/policy, build provenance, diagnostic codebook, remediation policy, v4 schema, AI handoff, upstream policy, manager, notices, and guides; verifies both shipped shell-script digests against their runtime constants; restricts the ASAR to compiled application output and package metadata; rejects source maps, sensitive/source-only paths, the disabled desktop updater, live-looking secrets, credential-bearing connection strings, and the build user's profile path; expands the Share ZIP (including AI handoff, support, and security documents); and recomputes the root, version-directory, and ZIP-internal SHA-256 manifests. A release candidate is invalid if any one check fails.
 
 To rerun only the unified post-package checks:
 
@@ -79,16 +84,19 @@ release/Sub2API-Desktop-Portable-MAJOR.MINOR.PATCH-x64.exe
 release/Sub2API-Desktop-Share-MAJOR.MINOR.PATCH-x64.zip
 ```
 
-Run smoke tests on a clean Windows VM for both documented paths:
+Run smoke tests on disposable Windows VMs for both documented paths:
 
 - Existing WSL + Compose deployment with matching proxy settings.
-- A machine where prerequisites are missing, to verify that errors are actionable and the client does not silently install external software.
+- A supported x64 machine with no WSL distribution: approve UAC, verify WSL/Ubuntu 24.04/Docker/Compose/Sub2API automatic setup, perform a required Windows restart, and confirm journal resume.
+- UAC rejected, hardware virtualization unavailable, disk full, and network interrupted: verify no success is claimed, no existing project is overwritten, and the UI provides one resumable next step.
+- A restricted network where WSL cannot directly reach the fixed Docker `apt` source: verify automatic fallback uses only the configured Windows loopback Clash port; mirrored WSL uses loopback, NAT binds only a verified WSL/Hyper-V private interface, and `apt`/`curl` receive temporary explicit proxy options.
+- Clash port closed, proxy handshake rejected, and TLS certificate validation failed: verify setup pauses with the matching stable code, preserves its journal, never binds `0.0.0.0`, and never retries with insecure TLS.
 
-Also verify safe startup, Windows-side `127.0.0.1` health checks, relay persistence, stop/restart behavior, backup and rollback, the original Sub2API web UI, and the `ccswitch:` handoff when CC Switch is already installed.
+Also verify safe startup, Windows-side `127.0.0.1` health checks, PostgreSQL/Redis classification, relay persistence, stop/restart behavior, backup and rollback, the original Sub2API web UI, the `ccswitch:` handoff, the loopback observation gateway, conversation-failure classifications, and a v4 support bundle opened in a clean AI session without chat history.
 
 ## Code signing
 
-The current 0.5.0 packages are not Authenticode-signed. The tag workflow intentionally creates an unsigned prerelease draft and must not be treated as the stable public channel.
+The current 0.6.0 packages are not Authenticode-signed. The tag workflow intentionally creates an unsigned prerelease draft and must not be treated as the stable public channel.
 
 Public releases should be Authenticode-signed before upload. Configure signing through electron-builder or the selected Windows signing service so that the application executable, Setup installer, and Portable executable are signed with SHA-256 and a trusted timestamp.
 
@@ -140,32 +148,38 @@ $lines | Set-Content .\release\SHA256SUMS.txt -Encoding ascii
 Create a draft release first. Upload at least:
 
 - Setup installer.
+- Setup blockmap generated from the same build.
 - Portable executable.
-- Share ZIP containing the portable executable, both quick-start guides, notices, and its checksum.
+- Share ZIP containing the portable executable, both quick-start guides, provenance, notices, and its checksum.
 - `SHA256SUMS.txt`.
+- Both quick-start guides, `AI_HANDOFF.md`, `SUPPORT.md`, `SECURITY.md`, and `BUILD-INFO.txt`.
 - `THIRD_PARTY_NOTICES.md`.
 
 The release body must include:
 
 - The non-official-client statement.
 - Supported Windows and architecture.
-- Required external software and a link to the appropriate quick-start guide.
+- Automatic setup scope, its UAC/restart/network limits, and a link to the appropriate quick-start guide.
+- Conversation-failure diagnosis and v4 AI support-bundle privacy boundary.
+- Exact source repository, commit, tag, and Release/source URLs from `BUILD-INFO.txt`.
 - Signed or unsigned status.
 - Upgrade impact, including whether Sub2API API requests may be interrupted.
 - Known issues and rollback instructions.
 - Links to the Sub2API upstream and LGPL-3.0 license.
 
-The included tag workflow uses two permission boundaries. Its Windows build job has only `contents: read`, runs typecheck, `test:ci`, packaging, the packaged-safe boot, ASAR privacy validation, and all hash checks, then uploads one short-lived Actions artifact. A separate job attached to the `release` environment receives `contents: write` and creates an unsigned prerelease draft from those exact verified bytes. Protect the `release` environment with required reviewers and restrict `v*.*.*` tags with a repository ruleset. The workflow fails instead of replacing an existing Release under the same tag.
+The included tag workflow uses two permission boundaries. Its Windows build job has only `contents: read`, checks that the tag is annotated, resolves to checked-out `HEAD`, matches the event commit, and is reachable from `origin/main`. It runs typecheck and `test:ci` while the checked-in provenance is still the honest development form, stamps exact release provenance only after tests pass, then performs packaging, packaged-safe boot, ASAR privacy validation, and all hash checks. To avoid retaining two identical Portable copies, the one-day Actions artifact carries Setup, Share ZIP, checksums, and small documents with transport compression disabled. The publish job first compares the remote annotated tag object's SHA with the object verified by the build, then extracts Portable from the already verified Share ZIP and rechecks the complete root `SHA256SUMS.txt`. A separate job attached to the `release` environment receives `contents: write` and creates an unsigned prerelease draft from those exact verified bytes. Protect the `release` environment with required reviewers and restrict `v*.*.*` tags with a repository ruleset. The workflow fails instead of replacing an existing Release under the same tag.
 
-Because 0.5.0 is unsigned, do not promote its draft as a normal stable release. Once an Authenticode identity exists, require it in `verify-release.ps1`, download the draft assets on a clean machine, verify them again, and only then publish.
+Because 0.6.0 is unsigned, do not promote its draft as a normal stable release. Once an Authenticode identity exists, require it in `verify-release.ps1`, download the draft assets on a clean machine, verify them again, and only then publish.
 
 Example manual draft workflow with GitHub CLI:
 
 ```powershell
 gh release create vMAJOR.MINOR.PATCH --draft --title "Sub2API Desktop MAJOR.MINOR.PATCH" --notes-file .\release-notes.md
 gh release upload vMAJOR.MINOR.PATCH .\release\Sub2API-Desktop-Setup-MAJOR.MINOR.PATCH-x64.exe
+gh release upload vMAJOR.MINOR.PATCH .\release\Sub2API-Desktop-Setup-MAJOR.MINOR.PATCH-x64.exe.blockmap
 gh release upload vMAJOR.MINOR.PATCH .\release\Sub2API-Desktop-Portable-MAJOR.MINOR.PATCH-x64.exe
-gh release upload vMAJOR.MINOR.PATCH .\release\SHA256SUMS.txt .\THIRD_PARTY_NOTICES.md
+gh release upload vMAJOR.MINOR.PATCH .\release\Sub2API-Desktop-Share-MAJOR.MINOR.PATCH-x64.zip
+gh release upload vMAJOR.MINOR.PATCH .\release\SHA256SUMS.txt .\release\BUILD-INFO.txt .\release\QUICK_START_zh-CN.md .\release\QUICK_START_en.md .\release\AI_HANDOFF.md .\release\SUPPORT.md .\release\SECURITY.md .\release\THIRD_PARTY_NOTICES.md
 ```
 
 Download the assets from the draft release on a clean machine, verify signatures and hashes again, and only then publish the release.
@@ -187,9 +201,9 @@ The current manifest format is:
 
 The source-only future updater requires both the manifest and package URL to use HTTPS. It rejects credentials, fragments, invalid versions, non-EXE/MSI packages, files larger than 512 MB, and arbitrary redirects. A future embedded stable channel must set `requireSignature=true`; its manifest must carry a valid Ed25519 signature from the matching packaged key. The package bytes must also match the manifest SHA-256.
 
-The future updater allows only a controlled GitHub chain within the same repository: `releases/latest/download` to a versioned Release asset and then to GitHub's official asset hosts. Other cross-site, credentialed, non-default-port, or HTTPS-to-HTTP redirects are rejected. The current 0.5.0 package excludes the updater module and channel/key resources; its workflow deliberately does not generate a manifest. The manifest generator remains a maintainer tool for a future, explicitly enabled feed.
+The future updater allows only a controlled GitHub chain within the same repository: `releases/latest/download` to a versioned Release asset and then to GitHub's official asset hosts. Other cross-site, credentialed, non-default-port, or HTTPS-to-HTTP redirects are rejected. The current 0.6.0 package excludes the updater module and channel/key resources; its workflow deliberately does not generate a desktop update manifest. The manifest generator remains a maintainer tool for a future, explicitly enabled feed.
 
-Source metadata intentionally retains an empty `manifestUrl` until a public repository is selected, while current production packages omit update-channel resources entirely. After configuring the GitHub Release repository, publish a manually installed bootstrap build that restores and embeds the reviewed updater, real channel, and trusted key; only subsequent versions can use self-update.
+Source metadata intentionally retains an empty `manifestUrl`, while current production packages omit update-channel resources entirely. After configuring a signed GitHub Release channel, publish a manually installed bootstrap build that restores and embeds the reviewed updater, real channel, and trusted key; only subsequent versions can use self-update.
 
 Before enabling the feed, establish a maintainer-owned repository, protect its `release` environment, store `UPDATE_SIGNING_PRIVATE_KEY_BASE64` and `UPDATE_SIGNING_KEY_ID` only in protected secrets, require Authenticode for all executable targets, and restore the updater module, channel/key packaging, and manifest generation as one reviewed change. Verify the matching public key in the bootstrap build, then test a complete bootstrap-to-next-version update. Key rotation requires a separately tested transition plan; changing the single channel `keyId` in place strands older clients.
 

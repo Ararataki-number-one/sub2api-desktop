@@ -35,13 +35,13 @@ test("startup accepts any non-empty proxy country and never rebuilds the existin
 });
 
 test("safe integration mode never invokes WSL or the real preflight script", () => {
-  assert.match(desktopManagerSource, /constructor\(private readonly safeTestMode = false\)/);
+  assert.match(desktopManagerSource, /constructor\(\s*private readonly safeTestMode = false,/);
   assert.match(desktopManagerSource, /if \(this\.safeTestMode\) \{\s*return \[process\.env\.SUB2API_TEST_DISTRO/);
   const safeGuard = desktopManagerSource.indexOf("if (this.safeTestMode)");
   const wslInvocation = desktopManagerSource.indexOf('execFileAsync("wsl.exe"');
   assert.ok(safeGuard >= 0 && safeGuard < wslInvocation);
   assert.match(preflightSource, /if \(this\.safeTestMode\) \{[\s\S]*?未访问 .*Docker、Clash/);
-  assert.match(mainSource, /new WslManager\(SAFE_TEST_MODE\)/);
+  assert.match(mainSource, /new WslManager\(SAFE_TEST_MODE(?:,|\))/);
   assert.match(mainSource, /new PreflightService\(manager, SAFE_TEST_MODE\)/);
   assert.match(mainSource, /const lock = SAFE_TEST_MODE \|\| app\.requestSingleInstanceLock\(\)/);
 });
@@ -59,7 +59,7 @@ test("the WSL manager verifies the exact packaged manager script before executio
 test("an official release integrity mismatch emits a standalone diagnostic", () => {
   assert.match(mainSource, /if \(release\.installable\) \{/);
   assert.match(mainSource, /lastBlockedReleaseFingerprint/);
-  assert.match(mainSource, /writeAutomaticDiagnostic\([\s\S]*?官方更新一致性校验已阻止[\s\S]*?null,[\s\S]*?\)/);
+  assert.match(mainSource, /writeAutomaticDiagnostic\(\s*"update\.release-integrity-blocked",\s*null,?\s*\)/);
 });
 
 test("the embedded Sub2API page cannot send active requests or load scripts cross-origin", () => {
@@ -76,4 +76,14 @@ test("request quality monitoring cannot trigger runtime recovery", () => {
 
   assert.match(monitor, /opsMetricsService\.collect/);
   assert.doesNotMatch(monitor, /manager\.|keepalive\.|runAction\(|startManagedRuntime\(|scheduleAutomaticRecovery\(/);
+});
+
+test("a normal setup close waits for a persisted step before quitting and resuming", () => {
+  assert.ok((mainSource.match(/\["status", "logs"\]\.includes\(activeAction\)/g) || []).length >= 2);
+  assert.match(mainSource, /if \(activeAction === "setup"\) \{\s*requestSetupCloseAfterCurrentStep\(\)/);
+  assert.match(mainSource, /shouldPause:\s*\(\) => setupCloseRequested/);
+  assert.match(mainSource, /if \(setupCloseRequested\) \{[\s\S]*?setTimeout\(\(\) => app\.quit\(\), 0\)/);
+  assert.doesNotMatch(mainSource, /\["status", "logs", "setup"\]\.includes\(activeAction\)/);
+  assert.match(mainSource, /nativeSetupJournal\.state === "running"/);
+  assert.match(mainSource, /setupNetworkController\?\.stop\(\)/);
 });
