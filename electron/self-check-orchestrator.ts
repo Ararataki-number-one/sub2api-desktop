@@ -16,6 +16,7 @@ import type {
   SelfCheckRun,
   VerifiedUpstreamRelease,
 } from "./types.js";
+import type { WindowsPrerequisiteInventory } from "./windows-prerequisites.js";
 
 export interface DesktopSelfCheckDependencies {
   settings: DesktopSettings;
@@ -25,6 +26,7 @@ export interface DesktopSelfCheckDependencies {
   collectOps(selfCheckId: string): Promise<IncidentSnapshotV2>;
   collectAccountHealth(selfCheckId: string): Promise<AccountHealthSnapshotV1>;
   collectOfficialRelease(): Promise<VerifiedUpstreamRelease>;
+  collectWindowsPrerequisites?(): Promise<WindowsPrerequisiteInventory>;
 }
 
 export interface DesktopSelfCheckArtifacts {
@@ -94,6 +96,123 @@ function countAccountProblems(snapshot: AccountHealthSnapshotV1): number {
     + snapshot.concurrencySaturated;
 }
 
+const WINDOWS_BLOCKER_SUMMARIES: Readonly<Record<string, string>> = Object.freeze({
+  "unsupported-windows": "当前 Windows 版本不支持自动配置所需的 WSL2",
+  "unsupported-windows-architecture": "当前电脑架构不在此客户端支持范围内",
+  "firmware-virtualization-disabled": "BIOS/UEFI 硬件虚拟化未开启",
+  "slat-not-supported": "处理器不支持 WSL2 所需的二级地址转换",
+  "windows-virtualization-status-unavailable": "Windows 未能提供可靠的硬件虚拟化检测结果",
+  "windows-hypervisor-not-running": "Windows Hypervisor 尚未运行",
+  "system-drive-space-unavailable": "无法读取 Windows 系统盘剩余空间",
+  "system-drive-space-insufficient": "Windows 系统盘剩余空间不足 5 GiB",
+  "userdata-drive-space-unavailable": "无法读取客户端数据目录所在盘的剩余空间",
+  "userdata-drive-space-insufficient": "客户端数据目录所在盘剩余空间不足 5 GiB",
+});
+
+function windowsPrerequisiteResult(
+  inventory: WindowsPrerequisiteInventory,
+  setupComplete: boolean,
+): SelfCheckProbeResult | null {
+  const blocker = inventory.blockingCodes.find((code) => setupComplete
+    ? !code.includes("drive-space")
+    : true);
+  if (blocker) {
+    return {
+      status: blocker.endsWith("-unavailable") ? "unavailable" : "fail",
+      code: `windows.${blocker}`,
+      summary: WINDOWS_BLOCKER_SUMMARIES[blocker] || "Windows 前提检查发现阻断项",
+      blocksDependents: true,
+    };
+  }
+  if (inventory.windowsRebootPending) {
+    return { status: "fail", code: "windows.restart-required", summary: "Windows 需要重启后才能继续使用 WSL2", blocksDependents: true };
+  }
+  if (!inventory.wslFeaturesReady) {
+    return { status: "fail", code: "windows.wsl-features-disabled", summary: "WSL 和虚拟机平台功能尚未完整启用", blocksDependents: true };
+  }
+  if (inventory.wslRuntimeReady !== true) {
+    return {
+      status: inventory.wslRuntimeReady === null ? "unavailable" : "fail",
+      code: inventory.wslRuntimeReady === null ? "windows.wsl-runtime-evidence-unavailable" : "windows.wsl-runtime-not-ready",
+      summary: inventory.wslRuntimeReady === null ? "无法确认 WSL 运行时状态" : "WSL 系统功能已启用，但运行时尚未就绪",
+      blocksDependents: true,
+    };
+  }
+  if (inventory.wslVersionSupported !== true || inventory.wslVersion === null) {
+    return {
+      status: inventory.wslVersionSupported === null ? "unavailable" : "fail",
+      code: inventory.wslVersionSupported === null ? "windows.wsl-version-evidence-unavailable" : "windows.wsl-update-required",
+      summary: inventory.wslVersionSupported === null ? "无法读取真实的 WSL 运行时版本" : "WSL 运行时需要更新后才能继续",
+      blocksDependents: true,
+    };
+  }
+  return null;
+}
+
+function unavailableOpsSessionResult(snapshot: IncidentSnapshotV2): SelfCheckProbeResult {
+  const issues = snapshot.collectionIssues;
+  const allIssuesAre = (predicate: (issue: IncidentSnapshotV2["collectionIssues"][number]) => boolean): boolean =>
+    issues.length === snapshot.missingEvidence.length
+    && issues.length > 0
+    && issues.every(predicate);
+  if (allIssuesAre((issue) => issue.kind === "http_status" && issue.httpStatus === 401)) {
+    return {
+      status: "unavailable",
+      code: "ops.admin-session-invalid",
+      summary: "Sub2API 管理登录已失效，请重新登录后再检测账号与请求质量",
+      blocksDependents: true,
+    };
+  }
+  if (allIssuesAre((issue) => issue.kind === "http_status" && issue.httpStatus === 403)) {
+    return {
+      status: "unavailable",
+      code: "ops.admin-session-forbidden",
+      summary: "当前 Sub2API 管理账号没有读取运维指标的权限",
+      blocksDependents: true,
+    };
+  }
+  if (allIssuesAre((issue) => issue.kind === "http_status" && (issue.httpStatus === 404 || issue.httpStatus === 405))) {
+    return {
+      status: "unavailable",
+      code: "ops.api-unsupported",
+      summary: "当前 Sub2API 版本不支持客户端需要的只读运维接口",
+      blocksDependents: true,
+    };
+  }
+  if (allIssuesAre((issue) => issue.kind === "timeout" || issue.kind === "network_error")) {
+    return {
+      status: "unavailable",
+      code: "ops.network-unavailable",
+      summary: "客户端无法稳定读取本机 Sub2API 运维接口",
+      blocksDependents: true,
+    };
+  }
+  if (allIssuesAre((issue) => [
+    "invalid_content_type", "response_too_large", "malformed_json", "invalid_shape",
+  ].includes(issue.kind))) {
+    return {
+      status: "unavailable",
+      code: "ops.api-incompatible",
+      summary: "Sub2API 运维接口返回了客户端无法安全识别的结构",
+      blocksDependents: true,
+    };
+  }
+  if (allIssuesAre((issue) => issue.kind === "redirected" || issue.kind === "cross_origin")) {
+    return {
+      status: "unavailable",
+      code: "ops.response-rejected",
+      summary: "运维接口响应发生重定向或跨来源，客户端已按安全策略拒绝读取",
+      blocksDependents: true,
+    };
+  }
+  return {
+    status: "unavailable",
+    code: "ops.session-or-api-unavailable",
+    summary: "管理指标不可用，现有证据无法区分登录、接口兼容性或网络原因",
+    blocksDependents: true,
+  };
+}
+
 export async function runDesktopSelfCheck(
   depth: SelfCheckDepth,
   dependencies: DesktopSelfCheckDependencies,
@@ -107,6 +226,7 @@ export async function runDesktopSelfCheck(
   let verifiedRelease: VerifiedUpstreamRelease | null = null;
   let preflightTask: Promise<PreflightResult> | null = null;
   let runtimeTask: Promise<ActionResult> | null = null;
+  let windowsPrerequisitesTask: Promise<WindowsPrerequisiteInventory> | null = null;
 
   const ensurePreflight = async (): Promise<PreflightResult> => {
     preflightTask ??= dependencies.collectPreflight();
@@ -117,6 +237,11 @@ export async function runDesktopSelfCheck(
     runtimeTask ??= dependencies.collectRuntime();
     runtime = await runtimeTask;
     return runtime;
+  };
+  const ensureWindowsPrerequisites = async (): Promise<WindowsPrerequisiteInventory | null> => {
+    if (!dependencies.collectWindowsPrerequisites) return null;
+    windowsPrerequisitesTask ??= dependencies.collectWindowsPrerequisites();
+    return windowsPrerequisitesTask;
   };
 
   const definitions: SelfCheckProbeDefinition[] = [
@@ -137,11 +262,15 @@ export async function runDesktopSelfCheck(
       source: "environment-preflight",
       dependsOn: ["desktop-runtime"],
       recoveryPolicy: "manual-recovery",
-      probe: async () => preflightResult(
-        await ensurePreflight(),
-        ["wsl", "distro", "wsl-runtime", "wsl2"],
-        "WSL2 和所选发行版已就绪",
-      ),
+      probe: async () => {
+        const windows = await ensureWindowsPrerequisites();
+        const windowsResult = windows ? windowsPrerequisiteResult(windows, dependencies.settings.setupComplete) : null;
+        return windowsResult ?? preflightResult(
+          await ensurePreflight(),
+          ["wsl", "distro", "wsl-runtime", "wsl2"],
+          "WSL2 和所选发行版已就绪",
+        );
+      },
     },
     {
       id: "wsl-tools",
@@ -197,11 +326,47 @@ export async function runDesktopSelfCheck(
       ),
     },
     {
+      id: "postgres-container",
+      capability: "postgres-container",
+      faultLayer: "containers",
+      source: "manager-status",
+      dependsOn: ["compose-project"],
+      recoveryPolicy: "safe-local-recovery",
+      probe: async () => {
+        const result = await ensureRuntime();
+        if (!result.status.postgresRunning) {
+          return { status: "fail", code: "containers.postgres-not-running", summary: "PostgreSQL 容器未运行" };
+        }
+        if (result.status.postgresHealth === "unhealthy") {
+          return { status: "fail", code: "containers.postgres-unhealthy", summary: "PostgreSQL 容器健康检查失败" };
+        }
+        return { status: "pass", code: "ok", summary: "PostgreSQL 数据库容器正在运行" };
+      },
+    },
+    {
+      id: "redis-container",
+      capability: "redis-container",
+      faultLayer: "containers",
+      source: "manager-status",
+      dependsOn: ["compose-project"],
+      recoveryPolicy: "safe-local-recovery",
+      probe: async () => {
+        const result = await ensureRuntime();
+        if (!result.status.redisRunning) {
+          return { status: "fail", code: "containers.redis-not-running", summary: "Redis 容器未运行" };
+        }
+        if (result.status.redisHealth === "unhealthy") {
+          return { status: "fail", code: "containers.redis-unhealthy", summary: "Redis 容器健康检查失败" };
+        }
+        return { status: "pass", code: "ok", summary: "Redis 缓存容器正在运行" };
+      },
+    },
+    {
       id: "sub2api-container",
       capability: "sub2api-container",
       faultLayer: "containers",
       source: "manager-status",
-      dependsOn: ["compose-project"],
+      dependsOn: ["postgres-container", "redis-container"],
       recoveryPolicy: "safe-local-recovery",
       probe: async () => {
         const result = await ensureRuntime();
@@ -289,11 +454,7 @@ export async function runDesktopSelfCheck(
       probe: async () => {
         incident = await dependencies.collectOps(selfCheckId);
         if (incident.missingEvidence.length === 4) {
-          return {
-            status: "unavailable",
-            code: "ops.session-or-api-unavailable",
-            summary: "管理指标不可用，可能是登录失效或当前 Sub2API 版本不支持",
-          };
+          return unavailableOpsSessionResult(incident);
         }
         if (incident.missingEvidence.length) {
           return {

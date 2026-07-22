@@ -196,14 +196,39 @@ async function launchWithUserData(name, settings) {
   }
 }
 
-async function verifyLayout(window, name) {
+async function verifyLayout(window, name, viewport) {
+  if (viewport) {
+    await window.setViewportSize(viewport);
+    await delay(100);
+  }
   const metrics = await window.evaluate(() => ({
     viewportWidth: document.documentElement.clientWidth,
     contentWidth: document.documentElement.scrollWidth,
     viewportHeight: document.documentElement.clientHeight,
     contentHeight: document.documentElement.scrollHeight,
+    overlappingButtons: (() => {
+      const buttons = [...document.querySelectorAll("button")]
+        .filter((button) => button instanceof HTMLElement && button.offsetParent !== null)
+        .map((button) => ({ id: button.id || button.getAttribute("data-tab") || button.textContent?.trim() || "button", rect: button.getBoundingClientRect() }));
+      const overlaps = [];
+      for (let left = 0; left < buttons.length; left += 1) {
+        for (let right = left + 1; right < buttons.length; right += 1) {
+          const a = buttons[left];
+          const b = buttons[right];
+          const width = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+          const height = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+          if (width > 1 && height > 1) overlaps.push(`${a.id}|${b.id}`);
+        }
+      }
+      return overlaps;
+    })(),
   }));
+  if (viewport) {
+    assert.equal(metrics.viewportWidth, viewport.width, `${name} viewport width was not applied`);
+    assert.equal(metrics.viewportHeight, viewport.height, `${name} viewport height was not applied`);
+  }
   assert.ok(metrics.contentWidth <= metrics.viewportWidth, `${name} has horizontal overflow: ${JSON.stringify(metrics)}`);
+  assert.deepEqual(metrics.overlappingButtons, [], `${name} has overlapping controls: ${JSON.stringify(metrics.overlappingButtons)}`);
   if (!screenshotDirectory) return;
   await fs.mkdir(screenshotDirectory, { recursive: true });
   await window.screenshot({ path: path.join(screenshotDirectory, `${name}.png`), fullPage: true });
@@ -214,38 +239,29 @@ try {
   try {
     const state = await fresh.window.evaluate(() => window.sub2apiDesktop.bootstrap());
     assert.equal(state.firstRun, true);
-    assert.equal(state.settings.schemaVersion, 5);
+    assert.equal(state.settings.schemaVersion, 6);
     assert.equal(state.settings.setupComplete, false);
+    assert.equal(state.settings.setupMode, "managed-wsl");
+    assert.equal(state.settings.apiGatewayEnabled, true);
+    assert.equal(state.settings.apiGatewayPort, 18080);
     assert.equal(state.settings.networkMode, "direct");
     assert.equal(state.settings.aggregateRequestDiagnostics, true);
-    await fresh.window.waitForSelector("#first-run-form");
-    assert.equal(await fresh.window.locator("#first-run-form").count(), 1);
-    assert.equal(await fresh.window.locator("#network-mode").inputValue(), "direct");
-    await fresh.window.waitForFunction(() => !document.querySelector(".preflight-empty.is-loading"), null, { timeout: 60_000 });
-    const selectedDistro = await fresh.window.locator("#distro-select").inputValue();
-    const preflightText = await fresh.window.locator("#preflight-panel").innerText();
-    if (state.distros.length) {
-      assert.ok(state.distros.includes(selectedDistro));
-      assert.equal(preflightText.includes(`未检测到 ${selectedDistro}`), false);
-    }
+    await fresh.window.waitForSelector("#setup-assistant");
+    assert.equal(await fresh.window.locator("#setup-assistant").count(), 1);
+    assert.equal(await fresh.window.locator(".setup-step").count(), 6);
+    assert.match(await fresh.window.locator("#setup-assistant").innerText(), /检查电脑[\s\S]*准备 WSL[\s\S]*安装 Docker[\s\S]*部署 Sub2API[\s\S]*添加账号[\s\S]*可以使用/);
     const preflight = await fresh.window.evaluate(
-      ({ settings, distro }) => window.sub2apiDesktop.preflight({ ...settings, distro }),
-      { settings: state.settings, distro: selectedDistro },
+      (settings) => window.sub2apiDesktop.preflight(settings),
+      state.settings,
     );
     assert.ok(preflight.checks.every((check) => check.label && check.detail), JSON.stringify(preflight.checks));
-    const renderedChecks = await fresh.window.locator(".preflight-item").evaluateAll((items) => items.map((item) => ({
-      label: item.querySelector("strong")?.textContent?.trim() || "",
-      detail: item.querySelector(":scope > div > span")?.textContent?.trim() || "",
-    })));
-    assert.ok(renderedChecks.length > 0);
-    assert.ok(renderedChecks.every((check) => check.label && check.detail), JSON.stringify(renderedChecks));
-    await verifyLayout(fresh.window, "first-run");
+    await verifyLayout(fresh.window, "first-run-800x600", { width: 800, height: 600 });
     const saved = await fresh.window.evaluate((settings) => window.sub2apiDesktop.saveSettings({
       ...settings,
       setupComplete: true,
     }), state.settings);
     assert.equal(saved.settings.setupComplete, false);
-    assert.equal(saved.settings.schemaVersion, 5);
+    assert.equal(saved.settings.schemaVersion, 6);
     assert.equal(saved.settings.aggregateRequestDiagnostics, true);
     assert.equal(saved.startup, null);
     assert.equal(saved.preflight.ready, false);
@@ -272,12 +288,14 @@ try {
   try {
     const state = await existing.window.evaluate(() => window.sub2apiDesktop.bootstrap());
     assert.equal(state.firstRun, false);
-    assert.equal(state.settings.schemaVersion, 5);
+    assert.equal(state.settings.schemaVersion, 6);
     assert.equal(state.settings.setupComplete, true);
+    assert.equal(state.settings.setupMode, "existing-wsl");
+    assert.equal(state.settings.apiGatewayEnabled, false);
     assert.equal(state.settings.networkMode, "clash");
     assert.equal(state.settings.aggregateRequestDiagnostics, true);
     assert.equal(state.settings.serviceUrl, "http://127.0.0.1:8080/admin/ops");
-    assert.equal(await existing.window.locator("#first-run-form").count(), 0);
+    assert.equal(await existing.window.locator("#setup-assistant").count(), 0);
     await existing.window.waitForFunction(async () => {
       const current = await window.sub2apiDesktop.bootstrap();
       return current.status.phase !== "checking" && current.status.phase !== "starting";
@@ -287,7 +305,7 @@ try {
       await existing.window.waitForSelector(".recovery-card");
       assert.ok(await existing.window.locator('[data-recovery-action="report"]').count() >= 1);
     }
-    await verifyLayout(existing.window, "existing-settings");
+    await verifyLayout(existing.window, "existing-settings-1366x768", { width: 1366, height: 768 });
     await existing.window.locator("#selfcheck-button").click();
     await existing.window.waitForSelector(".selfcheck-summary");
     await existing.window.waitForFunction(() => {
@@ -296,7 +314,7 @@ try {
     }, null, { timeout: 60_000 });
     assert.ok(await existing.window.locator(".selfcheck-row").count() > 0);
     assert.equal(await existing.window.locator(".account-count-grid").count(), 0);
-    await verifyLayout(existing.window, "selfcheck");
+    await verifyLayout(existing.window, "selfcheck-1366x768", { width: 1366, height: 768 });
     if (process.env.SUB2API_DESKTOP_CHECK_OFFICIAL === "1") {
       const official = await existing.window.evaluate(() => window.sub2apiDesktop.checkOfficialRelease(true));
       assert.match(official.tag, /^v\d+\.\d+\.\d+$/);

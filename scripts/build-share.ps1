@@ -5,6 +5,14 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $releaseRoot = Join-Path $projectRoot "release"
 $package = Get-Content -LiteralPath (Join-Path $projectRoot "package.json") -Raw | ConvertFrom-Json
 $version = [string]$package.version
+$buildInfoPath = Join-Path $projectRoot "resources/build-info.json"
+if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) {
+  throw "Missing build provenance: $buildInfoPath"
+}
+$buildProvenance = Get-Content -LiteralPath $buildInfoPath -Raw -Encoding utf8 | ConvertFrom-Json
+if ([int]$buildProvenance.schemaVersion -ne 1 -or [string]$buildProvenance.appVersion -ne $version) {
+  throw "resources/build-info.json does not match package version $version"
+}
 $arch = "x64"
 $setupName = "Sub2API-Desktop-Setup-$version-$arch.exe"
 $blockmapName = "$setupName.blockmap"
@@ -19,6 +27,12 @@ function Assert-UnderRelease([string]$Path) {
   if (-not $full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "Refusing to modify a path outside the release directory: $full"
   }
+}
+
+function Format-BuildValue($Value, [string]$Fallback = "not stamped (development build)") {
+  $text = [string]$Value
+  if ([string]::IsNullOrWhiteSpace($text)) { return $Fallback }
+  return $text
 }
 
 Assert-UnderRelease $deliverable
@@ -47,6 +61,9 @@ try {
   $documents = @(
     (Join-Path $projectRoot "docs/QUICK_START_zh-CN.md"),
     (Join-Path $projectRoot "docs/QUICK_START_en.md"),
+    (Join-Path $projectRoot "docs/AI_HANDOFF.md"),
+    (Join-Path $projectRoot "SUPPORT.md"),
+    (Join-Path $projectRoot "SECURITY.md"),
     (Join-Path $projectRoot "THIRD_PARTY_NOTICES.md")
   )
   foreach ($document in $documents) {
@@ -63,6 +80,14 @@ try {
   $buildInfo = @(
     "Sub2API Desktop $version",
     "Platform: Windows $arch",
+    "Build provenance schema: $([int]$buildProvenance.schemaVersion)",
+    "Source repository: $(Format-BuildValue $buildProvenance.repositoryUrl)",
+    "Source channel: $(Format-BuildValue $buildProvenance.channel)",
+    "Source commit: $(Format-BuildValue $buildProvenance.commit)",
+    "Source tag: $(Format-BuildValue $buildProvenance.tag)",
+    "Release URL: $(Format-BuildValue $buildProvenance.releaseUrl)",
+    "Source URL: $(Format-BuildValue $buildProvenance.sourceUrl)",
+    "Built at: $(Format-BuildValue $buildProvenance.builtAt)",
     "This is an independent community client, not an official Sub2API release.",
     "Desktop self-update: disabled; the public repository exists, but a signed update channel is not configured."
   ) + $signatureLines
@@ -71,6 +96,9 @@ try {
   $rootDocumentNames = @(
     "QUICK_START_zh-CN.md",
     "QUICK_START_en.md",
+    "AI_HANDOFF.md",
+    "SUPPORT.md",
+    "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
     "BUILD-INFO.txt"
   )
@@ -89,26 +117,38 @@ Sub2API Desktop is an independent community client and is not affiliated with or
 - Version: $version
 - Platform: Windows x64 (no native ARM64 package in this release)
 - Signature: $signingStatus
-- Requirements: WSL and Docker; Clash/socat are needed only for Clash proxy mode
-- Self-check: quick mode covers the local runtime, authenticated aggregate account counts and upstream quality; full mode also verifies the official GitHub/Docker update chain
-- Environment assistance: only fixed official documentation links and visible allowlisted Ubuntu/Debian package steps are available; Docker Desktop is not supported
-- Security: old non-loopback API bindings are reported, the packaged WSL manager script is SHA-256 checked at runtime, and diagnostic reports exclude chat history, account details and raw container logs
+- Automatic setup: on a supported Windows x64 host, one resumable flow enables WSL, installs the managed Ubuntu 24.04 distribution, installs Docker Engine and Compose inside WSL, and deploys Sub2API from the verified policy
+- Setup recovery: UAC, a required Windows restart, process interruption, or a temporary network failure is journaled; reopen the client and continue from the last verified postcondition
+- Existing deployments: never silently adopted or overwritten; advanced settings retain the existing-WSL path
+- Conversation diagnosis: verified Codex CC Switch imports automatically use the listening loopback observation gateway; a read-only self-check separates Windows/WSL, Docker/Compose, PostgreSQL, Redis, Sub2API, authentication, account-pool, proxy/network, and upstream failures without sending a paid model request
+- AI support bundle v4: exports snapshot.json, report.md, and manifest.json with metadata-only evidence, allowlisted repair action IDs, file hashes, and exact GitHub build provenance; chat history, prompts, replies, credentials, account details, raw error bodies, and container logs are excluded
+- Build provenance: BUILD-INFO.txt records the exact repository, source commit, tag, Release URL, source URL, and build timestamp stamped by release CI
+- Security: setup and manager scripts are SHA-256 checked at runtime; release verification checks all packaged policy/diagnostic resources, ASAR contents, privacy patterns, and ZIP hashes
+- Requirements outside client control: Windows build 19041+ x64, hardware virtualization, UAC approval, enough disk space, and working access to Microsoft/Docker/GitHub/upstream services
+- Restricted-network setup: direct access is preferred; when it fails and the configured Windows loopback Clash Mixed port is reachable, mirrored WSL uses loopback and NAT WSL uses a temporary relay bound only to a verified local WSL/Hyper-V private interface; apt/curl receive explicit temporary proxy options
 - Desktop self-update: disabled because a signed GitHub Release update channel is not configured
 - Sub2API update reports: metadata-only; exact GitHub Release identity and Docker registry digest checks do not pull images, run containers, or change the deployment
 - Upgrade impact: an explicitly confirmed Sub2API image update can briefly interrupt API requests
 
-Verify the downloaded file against SHA256SUMS.txt before running it. The Share ZIP contains the portable client, both quick-start guides, BUILD-INFO.txt, notices, and an internal checksum manifest.
+The setup flow cannot bypass rejected UAC, disabled BIOS/UEFI virtualization, a Windows restart that the user never performs, unavailable networks, or an upstream outage. In those cases it preserves completed work, reports one concrete next step, and remains resumable rather than claiming success. Clash fallback never disables TLS verification or binds its NAT relay to an unverified or public interface.
 
+Verify the downloaded file against SHA256SUMS.txt before running it. The Share ZIP contains the portable client, both quick-start guides, AI handoff/support/security documents, BUILD-INFO.txt with source provenance, notices, and an internal checksum manifest.
+
+Source repository: $(Format-BuildValue $buildProvenance.repositoryUrl)
+Source commit: $(Format-BuildValue $buildProvenance.commit)
+Source tag: $(Format-BuildValue $buildProvenance.tag)
+Release URL: $(Format-BuildValue $buildProvenance.releaseUrl)
+Source URL: $(Format-BuildValue $buildProvenance.sourceUrl)
+Built at: $(Format-BuildValue $buildProvenance.builtAt)
 Upstream: https://github.com/Wei-Shaw/sub2api
 Upstream license: https://github.com/Wei-Shaw/sub2api/blob/main/LICENSE
 "@
   [System.IO.File]::WriteAllText((Join-Path $releaseRoot "RELEASE_NOTES.md"), $releaseNotes)
 
   Copy-Item -LiteralPath (Join-Path $deliverable $portableName) -Destination $staging
-  Copy-Item -LiteralPath (Join-Path $deliverable "QUICK_START_zh-CN.md") -Destination $staging
-  Copy-Item -LiteralPath (Join-Path $deliverable "QUICK_START_en.md") -Destination $staging
-  Copy-Item -LiteralPath (Join-Path $deliverable "THIRD_PARTY_NOTICES.md") -Destination $staging
-  Copy-Item -LiteralPath (Join-Path $deliverable "BUILD-INFO.txt") -Destination $staging
+  foreach ($name in $rootDocumentNames) {
+    Copy-Item -LiteralPath (Join-Path $deliverable $name) -Destination $staging
+  }
 
   $innerLines = Get-ChildItem -LiteralPath $staging -File | Sort-Object Name | ForEach-Object {
     $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()

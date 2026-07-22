@@ -53,6 +53,11 @@ const OFFICIAL_USAGE_SCRIPT = `({
     }
   })`;
 
+export interface CcSwitchNormalizationOptions {
+  serviceOrigin?: string;
+  codexGatewayOrigin?: string;
+}
+
 function reject(message: string): never {
   throw new Error(message);
 }
@@ -114,7 +119,29 @@ function decodeUsageScript(value: string): string {
   }
 }
 
-export function normalizeCcSwitchUrl(value: string): string {
+function loopbackOrigin(value: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    reject(`CC Switch ${label} 地址无效`);
+  }
+  if (
+    parsed.protocol !== "http:"
+    || parsed.hostname !== "127.0.0.1"
+    || !parsed.port
+    || parsed.username
+    || parsed.password
+    || parsed.pathname !== "/"
+    || parsed.search
+    || parsed.hash
+  ) {
+    reject(`CC Switch ${label} 地址不符合本机安全要求`);
+  }
+  return parsed;
+}
+
+export function normalizeCcSwitchUrl(value: string, options: CcSwitchNormalizationOptions = {}): string {
   if (
     !value
     || Buffer.byteLength(value, "utf8") > MAX_DEEP_LINK_BYTES
@@ -197,5 +224,17 @@ export function normalizeCcSwitchUrl(value: string): string {
   deepLink.searchParams.set("homepage", homepage.toString());
   deepLink.searchParams.set("endpoint", endpoint.toString());
   deepLink.searchParams.set("usageScript", Buffer.from(usageScript, "utf8").toString("base64"));
+  if (app === "codex" && options.codexGatewayOrigin && options.serviceOrigin) {
+    const service = loopbackOrigin(options.serviceOrigin, "服务来源");
+    const gateway = loopbackOrigin(options.codexGatewayOrigin, "诊断入口");
+    if (homepage.origin !== service.origin || endpoint.origin !== service.origin) {
+      reject("CC Switch Codex 导入来源与当前 Sub2API 不一致");
+    }
+    const observedEndpoint = new URL(endpoint.toString());
+    observedEndpoint.protocol = gateway.protocol;
+    observedEndpoint.hostname = gateway.hostname;
+    observedEndpoint.port = gateway.port;
+    deepLink.searchParams.set("endpoint", observedEndpoint.toString());
+  }
   return deepLink.toString();
 }

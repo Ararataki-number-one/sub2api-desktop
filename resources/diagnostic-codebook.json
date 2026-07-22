@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "codebookId": "sub2api-desktop-conversation-v1",
+  "privacyLevel": "metadata-only",
+  "source": {
+    "repository": "https://github.com/Ararataki-number-one/sub2api-desktop",
+    "purpose": "Explain a Codex conversation failure from aggregate evidence without chat history"
+  },
+  "codes": [
+    {
+      "faultCode": "conversation.environment.wsl-unavailable",
+      "layer": "windows-wsl",
+      "title": "Windows/WSL unavailable",
+      "userMessageZh": "Windows 或 WSL 没有正常运行。",
+      "confidence": "high",
+      "aiHint": "Repair or re-check the WSL runtime before touching containers."
+    },
+    {
+      "faultCode": "conversation.environment.docker-unavailable",
+      "layer": "docker-compose",
+      "title": "Docker or Compose unavailable",
+      "userMessageZh": "Docker、Compose 或 Sub2API 容器没有正常运行。",
+      "confidence": "high",
+      "aiHint": "Repair the supported Docker-in-WSL runtime and verify the container health endpoint."
+    },
+    {
+      "faultCode": "conversation.service.unhealthy",
+      "layer": "sub2api-service",
+      "title": "Sub2API health check failed",
+      "userMessageZh": "Sub2API 服务健康检查失败。",
+      "confidence": "high",
+      "aiHint": "Inspect the service binding and health result; do not blame the upstream provider yet."
+    },
+    {
+      "faultCode": "conversation.auth.invalid-credential",
+      "layer": "authentication",
+      "title": "Invalid credential",
+      "userMessageZh": "登录凭据无效或已过期。",
+      "confidence": "high",
+      "aiHint": "Ask the user to sign in again or review the configured API credential without printing it."
+    },
+    {
+      "faultCode": "conversation.auth.forbidden",
+      "layer": "authentication",
+      "title": "Permission denied",
+      "userMessageZh": "当前凭据没有调用权限。",
+      "confidence": "high",
+      "aiHint": "Check the account role or endpoint permission; never rotate credentials automatically."
+    },
+    {
+      "faultCode": "conversation.request.invalid",
+      "layer": "client-request",
+      "title": "Invalid request",
+      "userMessageZh": "请求参数或 API 地址无效。",
+      "confidence": "high",
+      "aiHint": "Check the client endpoint and request shape, not WSL or Docker."
+    },
+    {
+      "faultCode": "conversation.request.endpoint-not-found",
+      "layer": "client-request",
+      "title": "Endpoint not found",
+      "userMessageZh": "请求地址不存在，请检查 API 地址。",
+      "confidence": "high",
+      "aiHint": "Verify the configured Sub2API base URL and the responses path."
+    },
+    {
+      "faultCode": "conversation.request.method-not-allowed",
+      "layer": "client-request",
+      "title": "Method not allowed",
+      "userMessageZh": "请求方法与当前 API 不匹配。",
+      "confidence": "high",
+      "aiHint": "Verify the Codex-compatible endpoint and HTTP method."
+    },
+    {
+      "faultCode": "conversation.request.too-large",
+      "layer": "client-request",
+      "title": "Request too large",
+      "userMessageZh": "请求内容超过服务允许的大小。",
+      "confidence": "high",
+      "aiHint": "Reduce context or attachment size; do not restart the environment."
+    },
+    {
+      "faultCode": "conversation.request.unprocessable",
+      "layer": "client-request",
+      "title": "Unprocessable request",
+      "userMessageZh": "服务无法处理当前请求格式。",
+      "confidence": "high",
+      "aiHint": "Check API compatibility and serialized request fields."
+    },
+    {
+      "faultCode": "conversation.account.rate-limited",
+      "layer": "account-pool",
+      "title": "Account pool rate limited",
+      "userMessageZh": "账号池当前被限流或没有可调度账号。",
+      "confidence": "high",
+      "aiHint": "Review aggregate account health and wait for the configured backoff window."
+    },
+    {
+      "faultCode": "conversation.upstream.rate-limited",
+      "layer": "upstream-provider",
+      "title": "Upstream rate limited",
+      "userMessageZh": "上游供应商正在限流。",
+      "confidence": "medium",
+      "aiHint": "Retry after backoff; do not rebuild local containers."
+    },
+    {
+      "faultCode": "conversation.rate-limit.ambiguous",
+      "layer": "ambiguous",
+      "title": "Rate-limit source unknown",
+      "userMessageZh": "检测到限流，但现有证据无法区分账号池和上游。",
+      "confidence": "low",
+      "aiHint": "Collect a full read-only self-check before taking action."
+    },
+    {
+      "faultCode": "conversation.service.internal-error",
+      "layer": "sub2api-service",
+      "title": "Sub2API internal error",
+      "userMessageZh": "Sub2API 服务发生内部错误。",
+      "confidence": "high",
+      "aiHint": "Check the service health and recent aggregate metrics before considering recovery."
+    },
+    {
+      "faultCode": "conversation.service.unavailable",
+      "layer": "sub2api-service",
+      "title": "Service unavailable",
+      "userMessageZh": "Sub2API 服务暂时不可用。",
+      "confidence": "high",
+      "http503Kind": "service",
+      "aiHint": "The local service chain is unhealthy; verify WSL, Docker and the health endpoint."
+    },
+    {
+      "faultCode": "conversation.account.unavailable",
+      "layer": "account-pool",
+      "title": "Account pool unavailable",
+      "userMessageZh": "账号池暂时没有可用账号。",
+      "confidence": "high",
+      "http503Kind": "account",
+      "aiHint": "Review aggregate account counts; never expose account tokens or identities."
+    },
+    {
+      "faultCode": "conversation.proxy.unavailable",
+      "layer": "proxy-network",
+      "title": "Proxy unavailable",
+      "userMessageZh": "代理本地端口或出口网络不可用。",
+      "confidence": "high",
+      "http503Kind": "proxy",
+      "aiHint": "Re-test the configured loopback proxy port and egress; changing country must not recreate containers."
+    },
+    {
+      "faultCode": "conversation.upstream.unavailable",
+      "layer": "upstream-provider",
+      "title": "Upstream unavailable",
+      "userMessageZh": "上游供应商请求质量异常。",
+      "confidence": "high",
+      "http503Kind": "upstream",
+      "aiHint": "Local health and account capacity are good while aggregate upstream errors are elevated."
+    },
+    {
+      "faultCode": "conversation.unavailable.ambiguous",
+      "layer": "ambiguous",
+      "title": "503 source unknown",
+      "userMessageZh": "服务返回 503，但现有证据不足以确定原因。",
+      "confidence": "low",
+      "http503Kind": "ambiguous",
+      "aiHint": "Keep the current service running and collect missing read-only evidence."
+    },
+    {
+      "faultCode": "conversation.transport.timeout",
+      "layer": "ambiguous",
+      "title": "Request timed out",
+      "userMessageZh": "请求超时，暂时无法判断具体故障层。",
+      "confidence": "low",
+      "aiHint": "Use the environment, proxy and aggregate upstream evidence to separate a local timeout from an upstream timeout."
+    },
+    {
+      "faultCode": "conversation.transport.unreachable",
+      "layer": "ambiguous",
+      "title": "Service unreachable",
+      "userMessageZh": "无法连接到 Sub2API 服务。",
+      "confidence": "low",
+      "aiHint": "Check loopback binding and local network evidence before restarting anything."
+    },
+    {
+      "faultCode": "conversation.transport.aborted",
+      "layer": "ambiguous",
+      "title": "Request aborted",
+      "userMessageZh": "请求在完成前被中断。",
+      "confidence": "medium",
+      "aiHint": "Retry once and compare the next metadata-only observation."
+    },
+    {
+      "faultCode": "conversation.observation.not-captured",
+      "layer": "ambiguous",
+      "title": "Conversation status not captured",
+      "userMessageZh": "已完成本机链路检查，但没有捕获这次失败请求的 HTTP 状态码。",
+      "confidence": "low",
+      "aiHint": "Use the attached local self-check as current-state evidence only. Do not infer a request status or transport failure; reproduce through the loopback observation gateway if request-specific evidence is required."
+    }
+  ]
+}

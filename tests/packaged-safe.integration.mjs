@@ -64,7 +64,7 @@ const child = spawn(executable, [], {
 
 try {
   const settings = await waitForSettings(child);
-  assert.equal(settings.schemaVersion, 5);
+  assert.equal(settings.schemaVersion, 6);
   assert.equal(settings.setupComplete, false);
   assert.equal(settings.networkMode, "direct");
   assert.equal(settings.aggregateRequestDiagnostics, true);

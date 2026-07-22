@@ -63,6 +63,10 @@ function runtimeStatus(overrides = {}) {
     distro: "Ubuntu-24.04",
     projectFound: true,
     dockerReady: true,
+    postgresRunning: true,
+    postgresHealth: "healthy",
+    redisRunning: true,
+    redisHealth: "healthy",
     containerRunning: true,
     containerHealth: "healthy",
     gateway: "172.20.0.1",
@@ -258,7 +262,7 @@ test("quick self-check completes a healthy chain and reuses collected evidence",
   assert.equal(artifacts.run.status, "healthy");
   assert.equal(artifacts.run.primaryFault, null);
   assert.equal(artifacts.run.automaticRecoveryAllowed, false);
-  assert.equal(artifacts.run.checks.length, 15);
+  assert.equal(artifacts.run.checks.length, 17);
   assert.equal(artifacts.run.checks.every((item) => item.status === "pass"), true);
   assert.equal(artifacts.incident.selfCheckId, artifacts.run.id);
   assert.equal(artifacts.accountHealth.selfCheckId, artifacts.run.id);
@@ -272,8 +276,27 @@ test("quick self-check completes a healthy chain and reuses collected evidence",
     officialRelease: 0,
   });
   assert.equal(progress.every((item) => item.selfCheckId === artifacts.run.id), true);
-  assert.equal(progress.filter((item) => item.status === "running").length, 15);
-  assert.equal(progress.filter((item) => item.status === "pass").length, 15);
+  assert.equal(progress.filter((item) => item.status === "running").length, 17);
+  assert.equal(progress.filter((item) => item.status === "pass").length, 17);
+});
+
+test("WSL self-check reports the stable Windows prerequisite cause before generic distro probes", async () => {
+  const fixture = dependencies({ settings: { setupComplete: false } });
+  fixture.result.collectWindowsPrerequisites = async () => ({
+    blockingCodes: ["firmware-virtualization-disabled"],
+    windowsRebootPending: false,
+    wslFeaturesReady: false,
+    wslRuntimeReady: false,
+    wslVersionSupported: false,
+    wslVersion: null,
+  });
+
+  const { run } = await runDesktopSelfCheck("quick", fixture.result);
+  const wsl = check(run, "wsl-runtime");
+  assert.equal(wsl.status, "fail");
+  assert.equal(wsl.code, "windows.firmware-virtualization-disabled");
+  assert.match(wsl.summary, /BIOS\/UEFI/);
+  assert.equal(fixture.calls.preflight, 0);
 });
 
 test("Docker daemon failure is the root cause and blocks its dependent service chain", async () => {
@@ -292,6 +315,8 @@ test("Docker daemon failure is the root cause and blocks its dependent service c
   for (const id of [
     "docker-compose",
     "compose-project",
+    "postgres-container",
+    "redis-container",
     "sub2api-container",
     "sub2api-health",
     "windows-service-port",
@@ -302,6 +327,68 @@ test("Docker daemon failure is the root cause and blocks its dependent service c
     assert.equal(check(run, id).status, "skipped", `${id} should be dependency-blocked`);
     assert.equal(check(run, id).code, "dependency-blocked");
   }
+  assert.equal(fixture.calls.windowsHealth, 0);
+  assert.equal(fixture.calls.ops, 0);
+  assert.equal(fixture.calls.accountHealth, 0);
+});
+
+test("a stopped PostgreSQL container is classified as the root cause and blocks Sub2API", async () => {
+  const fixture = dependencies({
+    runtime: runtime({ postgresRunning: false, postgresHealth: "not-running" }),
+  });
+
+  const { run } = await runDesktopSelfCheck("quick", fixture.result);
+
+  assert.equal(run.status, "failed");
+  assert.equal(run.primaryFaultLayer, "containers");
+  assert.equal(run.primaryFault.checkId, "postgres-container");
+  assert.equal(run.primaryFault.code, "containers.postgres-not-running");
+  assert.equal(run.recoveryPolicy, "safe-local-recovery");
+  assert.equal(run.automaticRecoveryAllowed, true);
+  assert.equal(check(run, "redis-container").status, "pass");
+  for (const id of [
+    "sub2api-container",
+    "sub2api-health",
+    "windows-service-port",
+    "ops-session",
+    "account-pool",
+    "upstream-quality",
+  ]) {
+    assert.equal(check(run, id).status, "skipped", `${id} should be dependency-blocked`);
+    assert.equal(check(run, id).code, "dependency-blocked");
+  }
+  assert.equal(fixture.calls.runtime, 1);
+  assert.equal(fixture.calls.windowsHealth, 0);
+  assert.equal(fixture.calls.ops, 0);
+  assert.equal(fixture.calls.accountHealth, 0);
+});
+
+test("an unhealthy Redis container is classified as the root cause and blocks Sub2API", async () => {
+  const fixture = dependencies({
+    runtime: runtime({ redisHealth: "unhealthy" }),
+  });
+
+  const { run } = await runDesktopSelfCheck("quick", fixture.result);
+
+  assert.equal(run.status, "failed");
+  assert.equal(run.primaryFaultLayer, "containers");
+  assert.equal(run.primaryFault.checkId, "redis-container");
+  assert.equal(run.primaryFault.code, "containers.redis-unhealthy");
+  assert.equal(run.recoveryPolicy, "safe-local-recovery");
+  assert.equal(run.automaticRecoveryAllowed, true);
+  assert.equal(check(run, "postgres-container").status, "pass");
+  for (const id of [
+    "sub2api-container",
+    "sub2api-health",
+    "windows-service-port",
+    "ops-session",
+    "account-pool",
+    "upstream-quality",
+  ]) {
+    assert.equal(check(run, id).status, "skipped", `${id} should be dependency-blocked`);
+    assert.equal(check(run, id).code, "dependency-blocked");
+  }
+  assert.equal(fixture.calls.runtime, 1);
   assert.equal(fixture.calls.windowsHealth, 0);
   assert.equal(fixture.calls.ops, 0);
   assert.equal(fixture.calls.accountHealth, 0);
@@ -328,6 +415,49 @@ test("an account pool without schedulable accounts is report-only", async () => 
   assert.equal(check(artifacts.run, "upstream-quality").status, "pass");
   assert.equal(artifacts.accountHealth.activeAndSchedulable, 0);
   assert.equal(artifacts.accountHealth.selfCheckId, artifacts.run.id);
+});
+
+test("ops-session preserves stable aggregate reasons when all read-only evidence is unavailable", async () => {
+  const sources = ["overview", "metric_thresholds", "error_distribution", "latency_histogram"];
+  const cases = [
+    {
+      expected: "ops.admin-session-invalid",
+      issues: sources.map((source) => ({ source, kind: "http_status", httpStatus: 401 })),
+    },
+    {
+      expected: "ops.admin-session-forbidden",
+      issues: sources.map((source) => ({ source, kind: "http_status", httpStatus: 403 })),
+    },
+    {
+      expected: "ops.api-unsupported",
+      issues: sources.map((source, index) => ({ source, kind: "http_status", httpStatus: index % 2 ? 405 : 404 })),
+    },
+    {
+      expected: "ops.network-unavailable",
+      issues: sources.map((source, index) => ({ source, kind: index % 2 ? "timeout" : "network_error" })),
+    },
+    {
+      expected: "ops.api-incompatible",
+      issues: sources.map((source, index) => ({ source, kind: index % 2 ? "invalid_shape" : "malformed_json" })),
+    },
+    {
+      expected: "ops.session-or-api-unavailable",
+      issues: sources.map((source, index) => index === 0
+        ? { source, kind: "http_status", httpStatus: 401 }
+        : { source, kind: "network_error" }),
+    },
+  ];
+
+  for (const scenario of cases) {
+    const fixture = dependencies({
+      incident: { missingEvidence: sources, collectionIssues: scenario.issues },
+    });
+    const { run } = await runDesktopSelfCheck("quick", fixture.result);
+    const ops = check(run, "ops-session");
+    assert.equal(ops.status, "unavailable");
+    assert.equal(ops.code, scenario.expected);
+    assert.equal(ops.blocksDependents, true);
+  }
 });
 
 test("upstream threshold breaches never authorize automatic local recovery", async () => {

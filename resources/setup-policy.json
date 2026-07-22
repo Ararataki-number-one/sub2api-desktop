@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "supportedWindowsArchitectures": [
+    "x64"
+  ],
+  "minimumWindowsBuild": 19041,
+  "minimumSystemDriveFreeBytes": 5368709120,
+  "minimumUserDataDriveFreeBytes": 5368709120,
+  "managedDistros": {
+    "ubuntu-24.04": {
+      "wslName": "Ubuntu-24.04",
+      "distroId": "ubuntu",
+      "versionIds": [
+        "24.04"
+      ]
+    },
+    "debian": {
+      "wslName": "Debian",
+      "distroId": "debian",
+      "versionIds": [
+        "12",
+        "13"
+      ]
+    }
+  },
+  "steps": [
+    "inventory",
+    "check-windows",
+    "enable-wsl",
+    "waiting-reboot",
+    "update-wsl",
+    "install-managed-distro",
+    "initialize-distro",
+    "enable-systemd",
+    "restart-distro",
+    "install-base-tools",
+    "install-docker-engine",
+    "configure-docker-user",
+    "start-and-verify-docker",
+    "verify-network",
+    "provision-sub2api",
+    "verify-services",
+    "waiting-account",
+    "ready"
+  ],
+  "windowsActions": [
+    "enable-wsl",
+    "update-wsl",
+    "install-managed-distro"
+  ],
+  "wslActions": [
+    "claim-ownership",
+    "verify-ownership",
+    "probe",
+    "initialize-distro",
+    "enable-systemd",
+    "install-base-tools",
+    "install-docker-engine",
+    "configure-docker-user",
+    "start-and-verify-docker",
+    "configure-docker-daemon-proxy",
+    "verify-network"
+  ],
+  "basePackages": [
+    "bash",
+    "ca-certificates",
+    "coreutils",
+    "curl",
+    "diffutils",
+    "findutils",
+    "gawk",
+    "gnupg",
+    "grep",
+    "iproute2",
+    "mawk",
+    "sed",
+    "socat",
+    "util-linux"
+  ],
+  "dockerPackages": [
+    "containerd.io",
+    "docker-buildx-plugin",
+    "docker-ce",
+    "docker-ce-cli",
+    "docker-compose-plugin"
+  ],
+  "officialUrls": [
+    "https://download.docker.com/linux/ubuntu/gpg",
+    "https://download.docker.com/linux/debian/gpg",
+    "https://download.docker.com/linux/ubuntu",
+    "https://download.docker.com/linux/debian",
+    "https://github.com/Wei-Shaw/sub2api"
+  ],
+  "dockerSigningFingerprint": "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+  ,
+  "networkPolicy": {
+    "modes": [
+      "direct",
+      "clash"
+    ],
+    "defaultMode": "direct",
+    "automaticFallback": "direct-to-local-clash-only",
+    "windowsClashHost": "127.0.0.1",
+    "natRelayBinding": "verified-wsl-hyper-v-private-interface-only",
+    "tlsVerificationRequired": true,
+    "ambientProxyAllowed": false,
+    "failureCodes": [
+      "network-dns-failed",
+      "network-tcp-failed",
+      "network-tls-failed",
+      "network-proxy-port-unreachable",
+      "network-proxy-handshake-failed",
+      "network-wsl-topology-unavailable",
+      "network-wsl-topology-unsupported",
+      "network-wsl-gateway-invalid",
+      "network-wsl-interface-unverified",
+      "network-relay-port-in-use",
+      "network-relay-start-failed",
+      "network-docker-registry-unreachable",
+      "network-github-unreachable"
+    ]
+  }
+}

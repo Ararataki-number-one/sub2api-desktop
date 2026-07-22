@@ -1,115 +1,123 @@
-# Sub2API Desktop 快速开始
+# Sub2API Desktop 0.6.0 快速开始
 
 > [!IMPORTANT]
-> Sub2API Desktop 是独立的社区客户端，不是 Sub2API 官方项目，也不代表 Sub2API 上游维护者。问题与发行包请在本客户端仓库处理，不要向 Sub2API 上游请求本客户端支持。
+> Sub2API Desktop 是独立的社区客户端，不是 Sub2API 官方项目，也不代表 Sub2API 上游维护者。客户端与发行包问题请提交到 <https://github.com/Ararataki-number-one/sub2api-desktop>。
 
 > [!WARNING]
-> 0.5.0 是未签名测试构建。目前没有维护者自有的公开 GitHub Release 仓库，桌面更新模块和频道资源未打入生产包，桌面客户端自更新仍未启用。Windows 可能显示 SmartScreen，SHA-256 也不能替代 Authenticode 发布者签名。
+> 0.6.0 是未签名测试构建，Windows 可能显示 SmartScreen“未知发布者”。只从本仓库的 GitHub Releases 下载，并先核对 `SHA256SUMS.txt`。SHA-256 能验证下载文件是否一致，但不能代替 Authenticode 发布者签名。桌面客户端自身自动更新仍未启用。
 
-客户端管理并显示本机 Sub2API 部署，也可以在 WSL2 与 Docker Engine 已准备好后，从经过 SHA-256 验证的 Sub2API 官方模板创建新部署。0.5.0 会检测环境缺项并按固定白名单提供逐步辅助，但安装包不包含 Sub2API、WSL、Docker、Clash Verge/Clash Verge Rev、CC Switch、`socat` 或容器镜像，也不会替你创建 API 密钥或代理订阅。
+客户端显示 Sub2API 原网页，不包含 Codex 或聊天功能。它负责准备、启动、更新和检查本机 Sub2API；Sub2API 上游网页更新后，客户端会直接显示新版网页。
 
-## 路径一：已有 Sub2API 部署
+## 全新电脑：一个按钮自动配置
 
-这是最短路径。开始前确认：
+适用环境：Windows 10 2004（内部版本 19041）或更高版本、x64 处理器、可用的硬件虚拟化、足够磁盘空间和正常网络。自动配置使用 WSL2 内的官方 Ubuntu 24.04 与 Docker Engine，不安装 Docker Desktop。
 
-- Windows 已安装 WSL，目标发行版可以正常进入。
-- WSL 中可以运行 `docker info` 和 `docker compose version`。
-- Compose 项目已经存在，默认目录是 `~/sub2api-deploy`。
-- Compose 至少包含名为 `sub2api` 的服务；默认还使用 `postgres` 和 `redis`。
-- Sub2API 已映射本机端口 `8080`。
-- 需要代理时，Windows 已安装 Clash Verge 或 Clash Verge Rev，Mixed 端口可用；默认端口是 `7897`，且 WSL 已安装 `socat`。可直连的环境不需要这两项。
-
-操作步骤：
-
-1. 从本仓库的 GitHub Releases 页面下载 `Setup` 安装包或 `Portable` 便携包。日常使用建议选择 `Setup`。
-2. 使用 Release 同时提供的 `SHA256SUMS.txt` 校验文件：
+1. 从 [GitHub Releases](https://github.com/Ararataki-number-one/sub2api-desktop/releases) 下载 `Sub2API-Desktop-Setup-0.6.0-x64.exe`。日常使用建议选 Setup；不想安装时可选 Portable。
+2. 在下载目录核对 SHA-256：
 
    ```powershell
-   Get-FileHash .\Sub2API-Desktop-Setup-*.exe -Algorithm SHA256
+   Get-FileHash .\Sub2API-Desktop-Setup-0.6.0-x64.exe -Algorithm SHA256
    ```
 
-3. 当前公开测试包没有 Authenticode 代码签名，Windows 可能显示 SmartScreen。只有在下载来源和 SHA-256 都核对无误后，才考虑在“更多信息”中继续运行；受管设备应遵循组织策略。
-4. 启动 Sub2API Desktop。若你的环境不是默认值，打开“控制中心 > 设置”，修改 WSL 发行版、项目目录、Clash 路径和端口。
-5. 客户端会安全恢复已有容器和代理中转。工具栏显示服务可用后，原 Sub2API 网页会成为窗口主体。
-6. 若提示容器缺失或代理配置不匹配，在“运行状态”中检查详情，再明确点击“启动 / 恢复链路”。该操作不会执行 `docker compose down` 或删除数据卷。
+   结果应与同一 Release 的 `SHA256SUMS.txt` 完全一致。
+3. 打开客户端，点击“开始自动配置”。客户端会依次完成：检查电脑、准备 WSL、安装 Ubuntu 24.04、在 WSL 内安装 Docker Engine 与 Compose、部署 PostgreSQL/Redis/Sub2API，并验证本机网页。
+4. Windows 弹出管理员确认时选择允许。若界面要求重启 Windows，请正常重启并再次打开客户端；它会从最后一个已经验证的步骤继续，不需要重新配置。
+5. 看到 Sub2API 原管理网页后，使用你自己的合法账号登录或添加至少一个可用上游账号。这是客户端不能代替用户完成的业务授权步骤，客户端不会读取或保存账号密码。
+6. 回到客户端继续自动配置。环境、容器、管理页和账号池全部通过后，状态才会变成“可以使用”。以后只打开 Sub2API Desktop 即可保持 WSL 与服务运行，不需要另外保留 WSL 终端窗口。
 
-本机 API 地址应优先使用：
+自动配置只执行随版本发布的固定 action ID、固定软件包和固定官方 URL。脚本运行前会校验 SHA-256，配置进度以原子 journal 保存。安装中点击关闭时，客户端会等当前固定步骤完成、复查并保存后自动退出；重新打开会从已验证位置继续。WSL 变更动作还有排他锁，因此异常退出、WSL 重启或短暂断网也不会让两次安装并发，更不会覆盖已有项目或删除 Docker 数据。
+
+### 软件无法替你绕过的条件
+
+没有任何客户端能保证在所有外部条件下安装成功。以下情况需要用户先完成界面给出的唯一下一步：
+
+- 拒绝 UAC：重新开始该步骤并允许管理员操作。
+- BIOS/UEFI 关闭虚拟化：按电脑厂商说明开启虚拟化后再继续。
+- Windows 要求重启：完成重启并重新打开客户端。
+- 磁盘不足：清理空间后重试。
+- Microsoft、Docker、GitHub、代理或上游暂时不可达：恢复网络或等待外部服务恢复后重试。
+- 没有可用上游账号、账号限流或额度不足：在 Sub2API 原网页处理账号池。
+
+遇到这些情况时，客户端不会假装成功，也不会破坏已完成步骤；错误卡会显示阻断位置、可重试状态和下一步。
+
+首次安装默认优先直连。若官方站点直连失败且 Windows 本机配置的 Clash Mixed 端口可达，客户端会自动保存并改用 Clash：mirrored WSL 使用 loopback，NAT WSL 只在经过验证的本机 WSL/Hyper-V 私网接口上建立临时桥，桥接目标固定为 Windows `127.0.0.1`。`apt`/`curl` 仅使用当前安装步骤的显式临时代理；端口不可达或 DNS、TCP、TLS、Docker Registry、GitHub 校验失败时会以稳定错误码暂停并保留进度，不会跳过 TLS 校验。
+
+客户端用 `settings.json` 与 `settings.json.bak` 两代原子保存设置。主文件损坏时会自动使用有效备份；两代都损坏时只允许自检和导出维修包，不会用默认设置去启动、修改或恢复 WSL/容器。托管 Ubuntu 的 Docker 代理只修改带 `# SUB2API_DESKTOP_DOCKER_PROXY_V1` 标记的 `90-sub2api-desktop-proxy.conf`，节点、端口或 WSL 网关变化后会重新核验；同名文件不属于客户端时绝不覆盖。
+
+## 已有 WSL / Sub2API 部署
+
+从旧版本升级时，设置会迁移到 `existing-wsl` 模式。客户端不会自动接管已有发行版、非空项目或数据库，也不会把它替换成托管 Ubuntu 24.04。
+
+1. 打开“控制中心 > 设置”，确认 WSL 发行版、项目目录、本机服务地址和网络模式。
+2. 默认项目目录是 `~/sub2api-deploy`，默认本机服务地址是 `http://127.0.0.1:8080/admin/ops`。
+3. 运行“快速自检”，确认 Docker、PostgreSQL、Redis、Sub2API 和本机端口。
+4. 只有在状态卡明确提示时才执行“启动 / 恢复链路”。客户端不会运行 `docker compose down`、`down -v` 或删除数据卷。
+
+非空目录不会被自动配置器覆盖。如果目录属于其他项目，客户端会停止并报告 `existing-project-not-managed`，由用户在高级设置中选择正确项目。
+
+## Codex / CC Switch 地址
+
+Sub2API 直接 API 地址是：
 
 ```text
 http://127.0.0.1:8080
 ```
 
-某些 Windows 环境会让 `localhost` 优先解析到不可用的 IPv6 回环地址。遇到本机连接超时时，请使用 `127.0.0.1`。
+0.6.0 的新安装默认还开启一个只绑定本机的对话观察入口：
 
-## 路径二：全新 Windows 机器
+```text
+http://127.0.0.1:18080
+```
 
-客户端保持轻量，不捆绑系统运行时。首次设置会检测 WSL2、Linux 发行版、基础工具、Docker、Compose v2、磁盘空间和代理依赖；缺项时只提供固定的官方链接或可见安装步骤。全新机器按以下顺序准备：
+它把请求流式转发到 Sub2API，不缓存提示词或回复正文。保持客户端运行，在 Sub2API 原网页的 API 密钥页点击 Codex 的“导入到 CCS”即可：客户端先完整验证 `ccswitch:` 链接及其来源，确认观察入口确实在监听后，只在内存中把 Codex API endpoint 自动改为 `127.0.0.1:18080` 再交给 CC Switch。管理主页和用量查询仍使用 `8080`，API Key 不变；客户端不会读取或修改 CC Switch 私有存储。观察端口可在客户端高级设置中修改。
 
-1. 按 Microsoft 文档安装 WSL，并安装一个 Linux 发行版：
+0.6.0 以前导入的 Codex 配置仍指向 `8080`，升级后需要保持观察入口开启，并从 Sub2API 原网页重新导入一次。继续使用 `127.0.0.1:8080` 也能正常调用 Sub2API；此时客户端只能结合健康检查与聚合指标判断“最可能原因”，无法取得那一次请求的精确状态类别，并会在报告中标记证据缺失。旧设置迁移时观察入口默认关闭，避免静默改变现有 CC Switch 行为；先在设置中开启，再重新导入。
 
-   ```powershell
-   wsl --list --online
-   wsl --install -d <DistributionName>
-   ```
+## 对话失败时怎么看原因
 
-   重启 Windows 后完成发行版的首次初始化。客户端设置中的发行版名称必须与 `wsl --list --quiet` 完全一致。
+Codex 出现 400、401、403、404、405、413、422、429、500、503、超时或无法连接时：
 
-2. 按 Docker 官方文档在该 WSL 发行版中安装 Docker Engine。0.5.0 仅支持 WSL 内的 Docker Engine，不支持或测试 Docker Desktop 后端。确认当前用户可以执行：
+1. 保持客户端打开，进入“自检”。
+2. 点击“对话失败自检”。该检测不会发送真实或付费模型请求。
+3. 查看结果卡。客户端会把主要原因分到 Windows/WSL、Docker/Compose、PostgreSQL、Redis、Sub2API 本机服务、API 凭据/请求地址、账号池、代理网络、上游供应商或“证据不足”。
+4. 只执行卡片提供的固定维修动作。HTTP 503 不等于 WSL 或 Docker 损坏；如果本机服务健康而账号池或上游指标异常，客户端不会自动重启运行环境。
 
-   ```bash
-   docker info
-   docker compose version
-   ```
+完整自检会额外验证官方 GitHub Release、Docker 镜像标签/摘要/OCI revision 和本机镜像锁；快速自检适合日常检查。诊断只读调用聚合接口，不会发送模型请求。
 
-3. 安装并启动 Sub2API Desktop，在首次设置中选择发行版、项目目录与网络模式。
-4. 项目目录不存在时，选择“从官方模板创建部署”。客户端会下载并校验已验证的 `Wei-Shaw/sub2api v0.1.162` Compose 与环境模板，生成随机数据库、管理员、JWT 与 TOTP 密钥，再用独立 override 锁定内置策略批准的 `weishaw/sub2api:<version>@sha256:<index-digest>` 后创建容器。非空目录不会被覆盖。
-5. 直连环境无需额外网络组件。需要代理时，在 Windows 安装并配置 Clash Verge/Clash Verge Rev，并在 WSL 安装 `socat`。Ubuntu/Debian 可以在客户端确认后运行固定的软件包步骤，也可以手动执行：
+## 导出给新 AI 的维修包
 
-   ```bash
-   sudo apt update
-   sudo apt install -y socat
-   ```
+完成对话失败自检后，点击“导出 AI 维修包”。客户端会复验维修包并在 Downloads 创建一个 `Sub2API-Desktop-Support-<时间戳>.zip`，然后在资源管理器中选中它。ZIP 内只有：
 
-6. 新部署的管理员密码保存在项目 `.env` 中，可在 WSL 执行 `grep '^ADMIN_PASSWORD=' ~/sub2api-deploy/.env` 查看。不要公开或上传该文件。
-7. 可选：安装 CC Switch。客户端只会把 Sub2API 网页发出的 `ccswitch:` 链接交给系统中已经注册该协议的应用；客户端不安装或更新 CC Switch。
+```text
+snapshot.json   唯一权威的结构化故障快照
+report.md       给用户和 AI 阅读的说明
+manifest.json   两个载荷文件的 SHA-256 清单
+```
 
-环境辅助不会静默修改系统。客户端只允许打开固定白名单中的 Microsoft、Docker 与 Clash 官方 HTTPS 页面，或为 Ubuntu/Debian 生成固定包名的可见 `apt-get` 步骤；执行前会显示管理员权限和重启要求，不接受任意 URL、命令或软件包，也不读取或保存 `sudo` 密码。
+直接把这个 ZIP 上传到新的 AI 对话，并让 AI 先读取 `snapshot.json`；报告内已经写明 GitHub 仓库地址。不需要手动压缩，也不需要提供本次聊天或任何旧聊天记录。新 AI 可以从精确客户端 commit/tag、setup journal、故障代码、置信度、缺失证据和允许的固定 action ID 判断下一步；报告本身不能执行 shell 命令，也不能让 AI 绕过客户端确认。
 
-## 常见状态
+维修包固定为 `privacyLevel=metadata-only`，不包含聊天记录、提示词、回复正文、API Key、Token、Cookie、密码、连接串、登录会话、账号详情、邮件、用户 ID、原始错误正文、原始请求 ID、用户目录或原始容器日志。请求 ID 最多以不可逆哈希出现。上传前仍建议查看 `report.md`；不要额外上传含密钥的截图或 `.env`。
 
-- `找不到 Sub2API 项目或 Compose 文件`：检查 WSL 发行版和项目目录。
-- `未找到已有容器`：先确认 Compose 部署完整，再明确执行“启动 / 恢复链路”。
-- `Clash 端口未监听`：启动 Clash，检查 Mixed 端口和客户端中的 Clash 路径。
-- `代理中转未运行`：确认 WSL 已安装 `socat`，再查看控制中心日志。
-- `WSL 服务正常，但 Windows 本机地址不可达`：检查端口 `8080` 的发布方式，并使用 `127.0.0.1`。
-- Docker 显示 `unhealthy` 但网页可打开：先查看健康检查的实际输出；代理环境变量可能让旧探针产生假阴性。
+详细 AI 交接规则见 [AI_HANDOFF.md](https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/docs/AI_HANDOFF.md)，支持说明见 [SUPPORT.md](https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/SUPPORT.md)，隐私边界见 [SECURITY.md](https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/SECURITY.md)。Share ZIP 也包含这三份文件的本地副本。
 
-## 节点切换与统一诊断
+## 代理节点
 
-Clash 的 Mixed 端口保持不变时，可以直接切换到台湾、日本、美国或其他可用节点。客户端以独立 HTTPS 探测判断网络是否可达，国家码只用于显示；国家查询失败或国家发生变化都不会触发容器重建。客户端每两分钟只读巡检一次，连续三次失败后才尝试安全恢复。
+默认直连不需要 Clash。需要代理时，在 Windows 安装并运行 Clash Verge/Clash Verge Rev，然后在客户端高级设置中选择 Clash 模式并填写 Mixed 端口。客户端会在 WSL 内准备 `socat` 中转。
 
-统一诊断提供快速和完整两种模式。快速模式检查本机运行链路与账号池聚合状态，适合日常排障；完整模式额外验证官方 Release、Docker 镜像和本地镜像锁的一致性。检查按依赖顺序运行，前置能力缺失时会跳过无意义的后续探测，并标出主要故障层。
+Mixed 端口不变时，可以切换台湾、日本、美国或其他可用节点。国家只用于显示；国家变化或查询失败不会重建容器。Mixed 端口变化时，修改设置并重新检测。客户端不会自动创建代理订阅，也不能保证第三方节点可用。
 
-发生管理、更新、诊断或网页加载错误时，客户端会自动生成脱敏 Markdown 诊断报告并只保留最近 10 份。错误卡点击“导出报告”后，可把 Downloads 中生成的文件直接上传到新的 AI 对话。所有检测都在本机完成；客户端不收集或上传账号详情、聊天内容和原始日志。报告仅包含脱敏设置、预检、状态与退出码、脱敏管理事件、网络探测、镜像锁/验证候选、账号状态聚合计数、5 分钟聚合指标和缺失证据；不包含错误正文、请求或响应正文、聊天记录、账号详情/API 密钥或原始容器日志。
+## Sub2API 更新与备份
 
-## 更新
+“检查并更新 Sub2API”只接受已验证候选：官方稳定 GitHub tag/commit、同版本 Docker tag、唯一 `linux/amd64` manifest、config digest 和 OCI version/revision/source 必须全部一致。客户端不跟随 `latest`。
 
-“更新”页区分 Sub2API 服务更新与桌面客户端版本状态：
+确认更新后，客户端先拉取并复验固定 `tag@sha256:<digest>`，再创建 PostgreSQL 与配置快照，最后只切换 `sub2api` 应用容器。PostgreSQL、Redis、网络和数据卷保持不变。备份失败不会停止当前服务；切换失败会恢复旧镜像锁并尝试启动旧容器。数据库恢复始终需要用户选择安全快照并再次确认。
 
-- `检查并更新 Sub2API`：先把 GitHub 最新稳定 tag/commit 与同版本 Docker tag 的 OCI index、唯一 `linux/amd64` manifest、config digest 及 OCI version/revision/source 严格绑定。只有候选完整一致且版本更高时才允许确认；确认后拉取并复验固定的 `tag@sha256:<index-digest>`，备份 PostgreSQL 与配置，再只切换 `sub2api` 应用容器。正在进行的 API 请求可能短暂中断。
-- `Sub2API Desktop 自身更新`：0.5.0 不显示检查或下载入口，也不打包未接入的更新模块、频道和公钥资源。获取后续客户端版本时，需要从维护者确认过的发布页手动下载并核对 SHA-256；这仍不能替代 Authenticode 发布者签名。
-
-每周维护报告会解析 GitHub 最新稳定 Release 的精确 tag/commit SHA，并通过 Docker registry manifest inspection 记录当前 digest。报告明确是 `metadata-only`：不会拉取镜像层、运行容器或修改部署。GitHub tag/模板变化或检查失败会触发维护 issue；Docker digest 仅供维护者人工对比，单独变化不会自动告警，也不等于客户端已经更新。
-
-新版可恢复备份包含 `sub2api.dump`、`metadata.tsv`、`SHA256SUMS`、Compose/环境配置，并在本机保留 `sub2api-desktop-backup:<备份ID>` 镜像标签。只有文件校验、PostgreSQL 归档校验和本机镜像都通过时才显示为可恢复。旧版 `sub2api.sql` 备份仅展示，固定为不可恢复；不要把它理解为客户端可以直接恢复的备份。
-
-发布和更新源维护要求见 [PUBLISHING.md](PUBLISHING.md)。第三方项目与许可证说明见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+桌面客户端自身自动更新仍关闭。获取新版本时，从本仓库 GitHub Releases 手动下载并核对 `SHA256SUMS.txt` 与 `BUILD-INFO.txt`；后者应写明公开仓库、精确 commit、tag、Release URL 和源码 URL。
 
 ## 上游链接
 
 - Sub2API 官方上游：<https://github.com/Wei-Shaw/sub2api>
 - Sub2API LGPL-3.0 许可证：<https://github.com/Wei-Shaw/sub2api/blob/main/LICENSE>
-- GNU LGPL-3.0：<https://www.gnu.org/licenses/lgpl-3.0.html>
 - Microsoft WSL：<https://learn.microsoft.com/windows/wsl/install>
 - Docker Engine：<https://docs.docker.com/engine/install/>
 - Clash Verge Rev：<https://github.com/clash-verge-rev/clash-verge-rev>

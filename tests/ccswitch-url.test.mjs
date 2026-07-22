@@ -80,6 +80,26 @@ test("accepts the supported app, model, and endpoint combinations", () => {
   }
 });
 
+test("retargets only a validated local Codex endpoint through the observation gateway", () => {
+  const normalized = new URL(normalizeCcSwitchUrl(validLink({ app: "codex", model: "gpt-5.5" }), {
+    serviceOrigin: "http://127.0.0.1:8080",
+    codexGatewayOrigin: "http://127.0.0.1:18080",
+  }));
+  assert.equal(normalized.searchParams.get("homepage"), "http://127.0.0.1:8080/");
+  assert.equal(normalized.searchParams.get("endpoint"), "http://127.0.0.1:18080/");
+  assert.equal(
+    new URL(normalizeCcSwitchUrl(validLink({ app: "claude" }), {
+      serviceOrigin: "http://127.0.0.1:8080",
+      codexGatewayOrigin: "http://127.0.0.1:18080",
+    })).searchParams.get("endpoint"),
+    "http://127.0.0.1:8080/",
+  );
+  assert.throws(() => normalizeCcSwitchUrl(validLink({ app: "codex", model: "gpt-5.5" }), {
+    serviceOrigin: "http://127.0.0.1:8080",
+    codexGatewayOrigin: "http://192.168.1.20:18080",
+  }), /本机安全要求/);
+});
+
 test("rejects alternate deep-link routes, unknown fields, duplicates, and fixed-value changes", () => {
   const duplicate = `${validLink()}&name=duplicate`;
   const unknown = `${validLink()}&command=run`;
@@ -158,7 +178,7 @@ test("main process blocks invalid CC Switch imports with redacted warnings", asy
   assert.notEqual(end, -1);
   const handler = mainSource.slice(start, end);
 
-  assert.match(handler, /target = normalizeCcSwitchUrl\(value\)/);
+  assert.match(handler, /target = normalizeCcSwitchUrl\(value,/);
   assert.match(handler, /CC Switch 导入链接未通过安全校验/);
   assert.match(handler, /catch \{[\s\S]*?type: "warning"[\s\S]*?return;/);
   assert.doesNotMatch(handler, /\$\{value\}|\$\{target\}|error as Error|apiKey|usageScript/);

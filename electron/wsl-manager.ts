@@ -13,16 +13,29 @@ import type {
   VerifiedUpstreamRelease,
 } from "./types.js";
 import { UPSTREAM_COMPATIBILITY } from "./upstream-compatibility.js";
+import {
+  managerProxyEndpoint,
+  type ManagedWslNetworkContext,
+  type ManagerProxyEndpoint,
+} from "./setup-network.js";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_PROVISION_REF = UPSTREAM_COMPATIBILITY.provision.tag;
 const BACKUP_ID = /^[0-9]{8}-[0-9]{6}(?:-[0-9]{1,10})?$/;
-const MANAGER_SCRIPT_SHA256 = "f0ae4bd1a1bbc0d05560510b43b6bc79e032fb447f08568d02d46f8a15addf70";
+const MANAGER_SCRIPT_SHA256 = "b22f61273701052709f37df6d4c68c6157e672092c6017e9315b8a0c670b58e3";
+const LOCAL_CONTEXT_OPTIONAL_ACTIONS = new Set<ManagerAction>([
+  "status", "logs", "list-backups", "cleanup-backups", "verify-backup", "stop",
+]);
+const LOCAL_CONTEXT_WARNING = "Clash 当前不可用；本次仅执行不需要外网的本地操作，未修改网络设置。";
 
 type ManagerAction = "status" | "startup" | "ensure" | "repair" | "restart" | "stop"
   | "provision" | "update" | "logs" | "list-backups" | "cleanup-backups" | "verify-backup" | "restore";
 
 type ManagerRunResult = ActionResult & { backups: BackupInfo[] };
+
+export type WslManagerNetworkContextProvider = (
+  settings: Readonly<DesktopSettings>,
+) => ManagedWslNetworkContext | Promise<ManagedWslNetworkContext>;
 
 function emptyStatus(distro: string): RuntimeStatus {
   return {
@@ -31,6 +44,10 @@ function emptyStatus(distro: string): RuntimeStatus {
     distro,
     projectFound: false,
     dockerReady: false,
+    postgresRunning: false,
+    postgresHealth: "unknown",
+    redisRunning: false,
+    redisHealth: "unknown",
     containerRunning: false,
     containerHealth: "unknown",
     gateway: "",
@@ -70,7 +87,10 @@ function redact(value: string): string {
 export class WslManager {
   private readonly scriptPath: string;
 
-  constructor(private readonly safeTestMode = false) {
+  constructor(
+    private readonly safeTestMode = false,
+    private readonly networkContextProvider?: WslManagerNetworkContextProvider,
+  ) {
     this.scriptPath = app.isPackaged
       ? path.join(process.resourcesPath, "sub2api-manager.sh")
       : path.join(app.getAppPath(), "resources", "sub2api-manager.sh");
@@ -152,6 +172,8 @@ export class WslManager {
       onEvent?.(event);
       return { action, exitCode: 1, status, events: [event], logs: [], backups: [] };
     }
+    const networkExecution = await this.resolveNetworkExecution(action, settings);
+    const proxyEndpoint = networkExecution.proxyEndpoint;
     const scriptBytes = await fs.readFile(this.scriptPath);
     const scriptDigest = createHash("sha256").update(scriptBytes).digest("hex");
     if (scriptDigest !== MANAGER_SCRIPT_SHA256) {
@@ -169,11 +191,16 @@ export class WslManager {
             ? 3 * 60_000
             : 90_000;
     const healthUrl = new URL("/health", settings.serviceUrl).toString();
-    const networkMode = (settings as DesktopSettings & { networkMode?: "direct" | "clash" }).networkMode ?? "clash";
+    const networkMode = networkExecution.networkMode;
     const events: ManagerEvent[] = [];
     const logs: string[] = [];
     const backups: BackupInfo[] = [];
     const values = new Map<string, string>();
+    if (networkExecution.contextUnavailable) {
+      const event: ManagerEvent = { type: "warning", message: LOCAL_CONTEXT_WARNING };
+      events.push(event);
+      onEvent?.(event);
+    }
 
     return new Promise((resolve, reject) => {
       const child = spawn(
@@ -201,6 +228,8 @@ export class WslManager {
           verifiedRelease?.commit ?? "",
           verifiedRelease?.ociSource ?? "",
           settings.serviceUrl,
+          proxyEndpoint.host,
+          String(proxyEndpoint.port),
         ],
         { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
       );
@@ -331,6 +360,15 @@ export class WslManager {
         const failureMessage = [...events].reverse().find((event) => event.type === "error")?.message;
         const exitCode = observedExitCode ?? code ?? 1;
         const status = this.toStatus(settings.distro, networkMode, values, exitCode, failureMessage);
+        if (networkExecution.contextUnavailable) {
+          status.networkReachable = false;
+          status.proxyCountry = "";
+          if (!status.operationWarning) status.operationWarning = LOCAL_CONTEXT_WARNING;
+          if (exitCode === 0) {
+            status.phase = "degraded";
+            status.message = LOCAL_CONTEXT_WARNING;
+          }
+        }
         resolve({ action, exitCode, status, events, logs: logs.slice(-300), backups });
       };
 
@@ -373,6 +411,40 @@ export class WslManager {
     });
   }
 
+  private async resolveProxyEndpoint(settings: DesktopSettings): Promise<Readonly<ManagerProxyEndpoint>> {
+    if (settings.networkMode === "direct" && !this.networkContextProvider) {
+      return managerProxyEndpoint("direct", { mode: "direct" });
+    }
+    if (!this.networkContextProvider) throw new Error("validated WSL network context is required");
+    const context = await this.networkContextProvider(Object.freeze({ ...settings }));
+    return managerProxyEndpoint(settings.networkMode, context);
+  }
+
+  private async resolveNetworkExecution(
+    action: ManagerAction,
+    settings: DesktopSettings,
+  ): Promise<Readonly<{
+    networkMode: "direct" | "clash";
+    proxyEndpoint: Readonly<ManagerProxyEndpoint>;
+    contextUnavailable: boolean;
+  }>> {
+    const requestedMode = settings.networkMode ?? "clash";
+    try {
+      return Object.freeze({
+        networkMode: requestedMode,
+        proxyEndpoint: await this.resolveProxyEndpoint(settings),
+        contextUnavailable: false,
+      });
+    } catch (error) {
+      if (requestedMode !== "clash" || !LOCAL_CONTEXT_OPTIONAL_ACTIONS.has(action)) throw error;
+      return Object.freeze({
+        networkMode: "direct",
+        proxyEndpoint: managerProxyEndpoint("direct", { mode: "direct" }),
+        contextUnavailable: true,
+      });
+    }
+  }
+
   private assertBackupId(id: string): void {
     if (!BACKUP_ID.test(id)) throw new Error("备份 ID 格式无效");
   }
@@ -407,6 +479,10 @@ export class WslManager {
     const status = emptyStatus(distro);
     status.projectFound = asBoolean(values.get("projectFound"));
     status.dockerReady = asBoolean(values.get("dockerReady"));
+    status.postgresRunning = asBoolean(values.get("postgresRunning"));
+    status.postgresHealth = values.get("postgresHealth") || "unknown";
+    status.redisRunning = asBoolean(values.get("redisRunning"));
+    status.redisHealth = values.get("redisHealth") || "unknown";
     status.containerRunning = asBoolean(values.get("containerRunning"));
     status.containerHealth = values.get("containerHealth") || "unknown";
     status.gateway = values.get("gateway") || "";

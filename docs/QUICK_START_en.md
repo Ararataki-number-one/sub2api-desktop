@@ -1,115 +1,123 @@
-# Sub2API Desktop Quick Start
+# Sub2API Desktop 0.6.0 Quick Start
 
 > [!IMPORTANT]
-> Sub2API Desktop is an independent community client. It is not an official Sub2API project and does not represent the Sub2API maintainers. Report client and release-package issues to this client repository, not to the Sub2API upstream project.
+> Sub2API Desktop is an independent community client. It is not an official Sub2API project and does not represent the Sub2API maintainers. Report client and package issues at <https://github.com/Ararataki-number-one/sub2api-desktop>.
 
 > [!WARNING]
-> Version 0.5.0 is an unsigned test build. No maintainer-owned public GitHub Release repository is configured, desktop updater and channel resources are excluded from production packages, and desktop self-update remains disabled. Windows may show SmartScreen; SHA-256 does not provide an Authenticode publisher identity.
+> Version 0.6.0 is an unsigned test build, so Windows may show an unknown-publisher SmartScreen warning. Download only from this repository's GitHub Releases and verify `SHA256SUMS.txt` first. SHA-256 verifies file identity but is not an Authenticode publisher signature. Desktop-client self-update remains disabled.
 
-The client manages and displays a local Sub2API deployment. Once WSL2 and Docker Engine are ready, it can also create a deployment from SHA-256-verified official Sub2API templates. Version 0.5.0 detects missing prerequisites and offers fixed, allowlisted assistance, but the installer does not include Sub2API, WSL, Docker, Clash Verge/Clash Verge Rev, CC Switch, `socat`, or container images. It does not create API keys or proxy subscriptions.
+The client displays the original Sub2API web UI; it does not contain Codex or chat features. It prepares, starts, updates, and diagnoses the local Sub2API service. When the upstream web UI changes, the client displays that updated UI directly.
 
-## Path 1: Use an existing deployment
+## New computer: one-button setup
 
-This is the shortest path. Before starting, verify that:
+Supported baseline: Windows 10 2004 (build 19041) or newer, x64, available hardware virtualization, sufficient disk space, and working network access. Managed setup uses official Ubuntu 24.04 and Docker Engine inside WSL2. It does not install Docker Desktop.
 
-- WSL is installed and the target distribution opens normally.
-- `docker info` and `docker compose version` work inside that distribution.
-- A Compose project already exists. The default path is `~/sub2api-deploy`.
-- The Compose project contains a service named `sub2api`; the defaults also expect `postgres` and `redis`.
-- Sub2API publishes local port `8080`.
-- If a proxy is required, Clash Verge or Clash Verge Rev is installed on Windows, its Mixed port is available, and `socat` is installed in WSL. Direct environments need neither component.
-
-Steps:
-
-1. Download either the `Setup` installer or the `Portable` build from this repository's GitHub Releases page. `Setup` is recommended for regular use.
-2. Compare the file with the accompanying `SHA256SUMS.txt`:
+1. Download `Sub2API-Desktop-Setup-0.6.0-x64.exe` from [GitHub Releases](https://github.com/Ararataki-number-one/sub2api-desktop/releases). Setup is recommended for normal use; Portable is available when installation is not wanted.
+2. Verify the SHA-256 in the download directory:
 
    ```powershell
-   Get-FileHash .\Sub2API-Desktop-Setup-*.exe -Algorithm SHA256
+   Get-FileHash .\Sub2API-Desktop-Setup-0.6.0-x64.exe -Algorithm SHA256
    ```
 
-3. Current public test builds are not Authenticode-signed, so Windows may show SmartScreen. Continue through "More info" only after verifying both the download source and SHA-256. Follow your organization's policy on managed devices.
-4. Start Sub2API Desktop. If your deployment differs from the defaults, open **Control Center > Settings** and update the WSL distribution, project path, Clash executable, and ports.
-5. The client safely restores existing containers and the proxy relay. When the toolbar reports that the service is available, the original Sub2API web UI becomes the main window content.
-6. If a required container is missing or its proxy settings do not match, inspect **Runtime status** and explicitly choose **Start / restore path**. This action never runs `docker compose down` or deletes volumes.
+   It must exactly match the same Release's `SHA256SUMS.txt`.
+3. Open the client and select **Start automatic setup**. It checks the PC, prepares WSL, installs Ubuntu 24.04, installs Docker Engine and Compose inside WSL, deploys PostgreSQL/Redis/Sub2API, and verifies the local web page.
+4. Approve the Windows administrator prompt. If Windows must restart, restart normally and reopen the client; setup resumes from the last verified step.
+5. When the original Sub2API admin page opens, sign in and add at least one upstream account you are authorized to use. This is the only business-authorization step the client cannot perform. It never reads or stores the account password.
+6. Continue setup in the client. It reports **Ready** only after the environment, containers, admin page, and account pool pass verification. After that, opening Sub2API Desktop keeps WSL and the service available; no separate WSL terminal window is required.
 
-Prefer this local API address:
+Automatic setup executes only shipped action IDs, fixed packages, and fixed official URLs. Runtime scripts are SHA-256 checked. If the app is closed during setup, it finishes the current fixed step, verifies the real state, atomically saves progress, and then exits; reopening resumes from that verified point. WSL mutations also use a non-blocking exclusive lock, so an abnormal exit, WSL restart, or temporary network interruption cannot make two setup runs mutate the distro concurrently or overwrite existing Docker data.
+
+### Conditions software cannot bypass
+
+No client can guarantee installation regardless of external conditions. These cases require the user to complete the one next step displayed in the app:
+
+- Rejected UAC: retry that step and approve the administrator action.
+- Virtualization disabled in BIOS/UEFI: enable it using the computer vendor's instructions.
+- Windows restart required: restart and reopen the client.
+- Insufficient disk space: free space and retry.
+- Microsoft, Docker, GitHub, proxy, or upstream service unavailable: restore connectivity or wait for the external service, then retry.
+- No usable upstream account, rate limit, or exhausted quota: resolve the account pool in the original Sub2API page.
+
+The client does not claim success in these states. It preserves verified work and data, reports the blocking layer and retry status, and remains resumable.
+
+First setup prefers a direct connection. If direct access to the official sites fails and the configured Clash Mixed port is reachable on Windows loopback, the client saves and uses Clash automatically. Mirrored WSL uses loopback; NAT WSL uses a temporary relay bound only to a verified local WSL/Hyper-V private interface, with its target fixed to Windows `127.0.0.1`. `apt` and `curl` receive only explicit, temporary setup proxy options. An unreachable port or a DNS, TCP, TLS, Docker Registry, or GitHub verification failure pauses setup with a stable code and preserves the journal; TLS verification is never bypassed.
+
+Settings use two same-directory atomic generations: `settings.json` and `settings.json.bak`. A valid backup can recover a damaged primary. If neither generation validates, only self-check and support-bundle export remain available; the client never starts or mutates WSL/containers using guessed defaults. In managed Ubuntu, Docker proxy reconciliation may modify only `90-sub2api-desktop-proxy.conf` with the `# SUB2API_DESKTOP_DOCKER_PROXY_V1` ownership marker. A node, port, or WSL gateway change triggers revalidation; an unowned file is never overwritten.
+
+## Existing WSL / Sub2API deployment
+
+Upgrades migrate old settings to `existing-wsl` mode. The client never silently adopts an existing distribution, non-empty project, or database, and does not replace it with managed Ubuntu 24.04.
+
+1. Open **Control Center > Settings** and confirm the WSL distribution, project directory, local service URL, and network mode.
+2. The default project directory is `~/sub2api-deploy`; the default web URL is `http://127.0.0.1:8080/admin/ops`.
+3. Run **Quick self-check** to verify Docker, PostgreSQL, Redis, Sub2API, and the loopback port.
+4. Use **Start / restore path** only when the status card calls for it. The client never runs `docker compose down`, `down -v`, or deletes volumes.
+
+Managed setup never overwrites a non-empty directory. If the path belongs to another project, setup stops with `existing-project-not-managed`; select the correct project in advanced settings.
+
+## Codex / CC Switch addresses
+
+The direct Sub2API API address is:
 
 ```text
 http://127.0.0.1:8080
 ```
 
-On some Windows systems, `localhost` resolves to an unavailable IPv6 loopback address first. Use `127.0.0.1` when a local connection times out.
+Version 0.6.0 enables a loopback-only conversation observation gateway for new installations:
 
-## Path 2: Prepare a new Windows machine
+```text
+http://127.0.0.1:18080
+```
 
-The client stays lightweight and does not bundle system runtimes. First-run detection checks WSL2, the Linux distribution, base tools, Docker, Compose v2, disk space, and proxy prerequisites; missing items lead only to fixed official links or visible installation steps. Prepare a new machine in this order:
+It streams requests to Sub2API and does not cache prompt or response bodies. Keep the client running and select the Codex **Import to CCS** action on the original Sub2API API-key page. The client fully validates the `ccswitch:` link and its source; when the observation gateway is actually listening, it changes only the Codex API endpoint to `127.0.0.1:18080` in memory before handing the link to CC Switch. The management homepage and usage query remain on `8080`, and the API key is unchanged. The client does not read or edit CC Switch private storage. The observation port is configurable in advanced settings.
 
-1. Install WSL and a Linux distribution using Microsoft's instructions:
+Codex profiles imported before 0.6.0 still point to `8080`; after upgrading, keep the observation gateway enabled and import the profile once again from the original Sub2API page. Direct use of `127.0.0.1:8080` still works. In that mode, self-check can use health and aggregate metrics to identify the most likely cause, but cannot observe the exact status category of that request and marks the evidence as missing. Migrated settings leave the gateway disabled to avoid silently changing existing CC Switch behavior; enable it in Settings before re-importing.
 
-   ```powershell
-   wsl --list --online
-   wsl --install -d <DistributionName>
-   ```
+## Diagnose a failed conversation
 
-   Restart Windows and finish the distribution's first-run setup. The distribution selected in the client must exactly match `wsl --list --quiet`.
+For Codex errors such as 400, 401, 403, 404, 405, 413, 422, 429, 500, 503, timeout, or connection failure:
 
-2. Follow Docker's official instructions to install Docker Engine in that WSL distribution. Version 0.5.0 supports only Docker Engine inside WSL; Docker Desktop backends are not supported or tested. Verify:
+1. Keep the client open and open **Self-check**.
+2. Select **Conversation failure self-check**. It does not send a real or paid model request.
+3. Read the result card. It identifies Windows/WSL, Docker/Compose, PostgreSQL, Redis, local Sub2API, API credentials/request configuration, account pool, proxy/network, upstream provider, or insufficient evidence as the primary layer.
+4. Use only the fixed repair actions shown by the card. HTTP 503 alone does not prove WSL or Docker is broken. When local health is good and account/upstream evidence is bad, the client reports the issue without restarting the runtime.
 
-   ```bash
-   docker info
-   docker compose version
-   ```
+Full self-check additionally verifies the official GitHub Release, Docker image tag/digests/OCI revision, and local image lock. Quick self-check is intended for routine use. Both use read-only aggregate evidence and send no model request.
 
-3. Install and start Sub2API Desktop, then select the distribution, project path, and network mode on the first-run screen.
-4. If the project does not exist, choose **Create from official template**. The client downloads and verifies the tested `Wei-Shaw/sub2api v0.1.162` Compose and environment templates, generates random database, administrator, JWT, and TOTP secrets, then uses a separate override to pin the policy-approved `weishaw/sub2api:<version>@sha256:<index-digest>` before creating containers. It never overwrites a non-empty directory.
-5. Direct environments need no extra network component. If a proxy is required, configure Clash Verge/Clash Verge Rev on Windows and install `socat` in WSL. On Ubuntu/Debian, confirm the client's fixed package step or run it manually:
+## Export a repair bundle for a new AI
 
-   ```bash
-   sudo apt update
-   sudo apt install -y socat
-   ```
+After conversation self-check, select **Export AI support bundle**. The client revalidates the bundle, creates `Sub2API-Desktop-Support-<timestamp>.zip` in Downloads, and selects it in File Explorer. The ZIP contains only:
 
-6. The generated administrator password is stored in the project's `.env`. Read it with `grep '^ADMIN_PASSWORD=' ~/sub2api-deploy/.env` and never publish that file.
-7. Optional: install CC Switch. The client only hands `ccswitch:` links emitted by the Sub2API page to an application that has already registered that protocol. It does not install or update CC Switch.
+```text
+snapshot.json   authoritative structured incident snapshot
+report.md       human/AI-readable explanation
+manifest.json   SHA-256 manifest for both payload files
+```
 
-Environment assistance never modifies the system silently. It can open only allowlisted Microsoft, Docker, and Clash official HTTPS pages or produce visible `apt-get` steps with fixed package names for Ubuntu/Debian. Administrator and restart requirements are shown before execution. The client accepts no arbitrary URL, command, or package name and never reads or stores a `sudo` password.
+Attach that ZIP directly to a new AI conversation and tell the AI to read `snapshot.json` first. The report already includes the GitHub repository URL. No manual compression or current/previous chat transcript is needed. Exact client commit/tag, setup journal, fault code, confidence, missing evidence, and allowed repair action IDs give the new AI enough context to propose the next bounded step. A report cannot execute shell commands or bypass normal client confirmations.
 
-## Common states
+The bundle is always `privacyLevel=metadata-only`. It excludes chat history, prompts, replies, API keys, tokens, cookies, passwords, connection strings, login sessions, account details, email addresses, user IDs, raw error bodies, raw request IDs, user-profile paths, and raw container logs. A request ID may appear only as an irreversible hash. Review `report.md` before sharing and do not add screenshots or `.env` files containing credentials.
 
-- `Sub2API project or Compose file not found`: check the WSL distribution and project path.
-- `Existing container not found`: verify the Compose deployment, then explicitly run **Start / restore path**.
-- `Clash port is not listening`: start Clash and verify its Mixed port and executable path.
-- `Proxy relay is not running`: confirm that `socat` is installed in WSL, then inspect the control-center log.
-- `WSL service is healthy, but the Windows local address is unavailable`: check how port `8080` is published and use `127.0.0.1`.
-- Docker reports `unhealthy` while the web page works: inspect the health-check output; inherited proxy variables can make an older probe report a false failure.
+See [AI_HANDOFF.md](https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/docs/AI_HANDOFF.md) for the AI workflow, [SUPPORT.md](https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/SUPPORT.md) for support steps, and [SECURITY.md](https://github.com/Ararataki-number-one/sub2api-desktop/blob/main/SECURITY.md) for the privacy boundary. The Share ZIP also contains local copies of all three files.
 
-## Switching proxy nodes and unified diagnostics
+## Proxy nodes
 
-You may switch Clash to Taiwan, Japan, the United States, or any other working node while keeping the local Mixed port unchanged. The client uses a separate HTTPS probe for reachability; the country code is display-only. A missing or changed country code does not recreate containers. A read-only health check runs every two minutes and attempts safe recovery only after three consecutive failures.
+Direct mode does not require Clash. For proxy mode, install and run Clash Verge/Clash Verge Rev on Windows, then select Clash in advanced settings and enter its Mixed port. The client prepares the `socat` relay inside WSL.
 
-Unified diagnostics has quick and full modes. Quick mode checks the local runtime path and aggregate account-pool health for routine troubleshooting. Full mode additionally verifies consistency between the official Release, Docker image, and local image lock. Checks follow their dependency order, skip meaningless downstream probes when a prerequisite is missing, and identify the primary fault layer.
+With the Mixed port unchanged, you may switch to Taiwan, Japan, the United States, or any other working node. Country is display-only; a country change or failed country lookup never recreates containers. If the Mixed port changes, update Settings and retest. The client does not create proxy subscriptions and cannot guarantee a third-party node.
 
-Management, update, diagnostic, and web-loading failures automatically create a sanitized Markdown diagnostic report, retaining the latest 10. Use **Export report** on the error card and upload the generated file from Downloads to a new AI conversation. All checks run locally; the client does not collect or upload account details, chat content, or raw logs. A report contains only sanitized settings, preflight/status and exit-code data, sanitized manager events, network probes, image-lock/verified-candidate metadata, aggregate account-state counts, five-minute aggregate metrics, and missing-evidence markers. It excludes error text, request or response bodies, chat history, account details/API credentials, and raw container logs.
+## Sub2API updates and backups
 
-## Updates
+**Check and update Sub2API** accepts only a verified candidate: the official stable GitHub tag/commit, same-version Docker tag, unique `linux/amd64` manifest, config digest, and OCI version/revision/source must all agree. The client never follows `latest`.
 
-The **Updates** page separates Sub2API service updates from desktop-client version status:
+After confirmation, it pulls and re-verifies the immutable `tag@sha256:<digest>`, creates a PostgreSQL/configuration snapshot, and switches only the `sub2api` application container. PostgreSQL, Redis, networks, and volumes remain in place. Backup failure leaves the current service running. Switch failure restores the old image lock and attempts to restart the old container. Database restore always requires selecting a verified safe snapshot and confirming again.
 
-- `Check and update Sub2API`: strictly binds the latest stable GitHub tag/commit to the matching Docker tag's OCI index, unique `linux/amd64` manifest, config digest, and OCI version/revision/source labels. An update can be confirmed only when that complete candidate is consistent and newer. The client then pulls and re-verifies the immutable `tag@sha256:<index-digest>`, backs up PostgreSQL and configuration, and switches only the `sub2api` application container. Active API requests may be interrupted briefly.
-- `Sub2API Desktop updates`: version 0.5.0 exposes no check or download action and excludes the unconfigured updater, channel, and public-key resources from production packages. Obtain a later client manually from a maintainer-confirmed release page and verify its SHA-256; this still does not provide an Authenticode publisher identity.
-
-The weekly maintenance report resolves the exact tag and commit SHA for the latest stable GitHub Release and records the current Docker registry manifest digest. It is explicitly `metadata-only`: it does not pull image layers, run containers, or modify a deployment. A GitHub tag/template change or an inspection failure opens a maintenance issue. Docker digests are evidence for manual comparison; a digest change alone does not trigger an alert or mean that the client updated anything.
-
-A new restorable backup contains `sub2api.dump`, `metadata.tsv`, `SHA256SUMS`, Compose/environment configuration, and a retained local image tag named `sub2api-desktop-backup:<backup-id>`. It is restorable only after its checksums, PostgreSQL archive, and local image all pass verification. Legacy backups containing `sub2api.sql` remain visible but always report `restorable=false`; the client does not treat them as directly restorable archives.
-
-See [PUBLISHING.md](PUBLISHING.md) for release and update-feed requirements. See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for upstream projects and license notices.
+Desktop-client self-update remains disabled. Download later versions manually from this repository's GitHub Releases and verify both `SHA256SUMS.txt` and `BUILD-INFO.txt`. Build information must name the public repository, exact commit, tag, Release URL, and source URL.
 
 ## Upstream links
 
 - Official Sub2API upstream: <https://github.com/Wei-Shaw/sub2api>
 - Sub2API LGPL-3.0 license: <https://github.com/Wei-Shaw/sub2api/blob/main/LICENSE>
-- GNU LGPL-3.0: <https://www.gnu.org/licenses/lgpl-3.0.html>
 - Microsoft WSL: <https://learn.microsoft.com/windows/wsl/install>
 - Docker Engine: <https://docs.docker.com/engine/install/>
 - Clash Verge Rev: <https://github.com/clash-verge-rev/clash-verge-rev>

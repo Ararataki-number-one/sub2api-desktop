@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 - 2026-07-22
+
+- 新增面向全新 Windows x64 电脑的一键自动配置：检查系统、WSL 与 Virtual Machine Platform 状态，启用/更新 WSL，安装客户端托管的 Ubuntu 24.04，再在 WSL 内安装 Docker Engine、Compose、基础工具并部署 Sub2API。
+- 自动配置使用固定白名单动作、软件包和官方 URL；内置 WSL 脚本在执行前校验 SHA-256，非空项目不会被接管或覆盖，不安装 Docker Desktop。
+- 新增原子 setup journal 与双层互斥保护；安装中关闭客户端会在当前固定步骤复查并落盘后退出，WSL 内的 root 排他锁会阻止异常残留进程与新重试并发。UAC、Windows/WSL 重启、进程中断和暂时性网络故障后会从最后一个已验证步骤继续。
+- 首次界面改成“检查电脑、准备 WSL、安装 Docker、部署 Sub2API、添加账号、可以使用”六阶段进度；账号添加仍在 Sub2API 原网页完成，客户端不读取凭据。
+- 新增只绑定 `127.0.0.1` 的流式对话观察入口和“对话失败自检”，不发送付费模型请求、不缓存请求/回复正文；经过完整验证的 Codex CC Switch 导入会在观察入口实际监听时自动接线，旧配置只需从原网页重新导入一次。
+- 扩展 400、401、403、404、405、413、422、429、500、503、timeout 等失败分类；本地服务健康时的账号池或上游异常不会自动重启 WSL、Docker 或容器。
+- 新增一键 ZIP v4 AI 维修包：客户端复验 `snapshot.json`、`report.md` 与 `manifest.json` 后自动打包，并在资源管理器中选中可直接上传的 ZIP；新 AI 无需旧聊天即可按固定 action ID 建议维修。
+- v4 维修包固定为 `metadata-only`，排除聊天、提示词、回复、Token、Cookie、密码、连接串、账号详情、错误正文、原始请求 ID、用户路径和容器日志，并加入结构化 schema、AI handoff、支持与安全文档。
+- Release CI 先验证 annotated tag、tag commit、检出 HEAD 与 `origin/main` 的关系，再以开发来源信息运行完整测试；测试通过后才在打包前写入公开仓库、精确 commit/tag/Release/source URL 和构建时间。`BUILD-INFO.txt` 随 Setup、Portable 与 Share ZIP 发布，开发构建明确标为未验证来源。
+- 发布验证扩展到所有自动配置、诊断和 v4 schema 资源，复核两个运行脚本的内置 SHA-256、ASAR 必需模块、打包内容隐私模式及 ZIP 内外校验和。
+- Share ZIP 与 Release 资产加入 AI handoff、支持和安全文档；标签 job 只短期传输 Setup 与 Share ZIP，并从已复验的 Share ZIP 恢复相同 Portable 字节，减少 Actions 临时制品占用。
+- 桌面客户端自身自动更新仍关闭，0.6.0 继续作为未签名 prerelease；Sub2API 服务更新仍按官方 GitHub tag/commit、OCI 标签和 immutable digest 严格验证。
+- 明确外部边界：客户端不能绕过拒绝的 UAC、关闭的 BIOS/UEFI 虚拟化、未执行的 Windows 重启、磁盘不足、断网或供应商宕机；遇到这些情况会保留进度、给出下一步并允许续跑，不会宣称配置成功。
+- 首次安装网络改为默认优先直连并安全自动回退：Windows 本机 Clash Mixed 端口可达时，mirrored WSL 使用 loopback，NAT WSL 使用经过验证的私网临时桥；`apt`/`curl` 只使用显式临时代理。端口或 TLS 校验失败会以稳定错误码暂停并保留 journal，不会放宽绑定或证书校验。
+- 设置改为同目录双代原子保存（`settings.json` 与 `settings.json.bak`）；主文件损坏时可从备份恢复，两代都不可验证时客户端进入只读保护，自检和导出仍可用，但不会接管 WSL、容器或部署。
+- 托管发行版的 Docker daemon 代理只使用带固定所有权标记的 `90-sub2api-desktop-proxy.conf`；每次启动、修复、更新或恢复前按当前节点拓扑重新核验，遇到外部同名配置时停止并报告，绝不覆盖或删除。
+
 ## 0.5.0 - 2026-07-22
 
 - 新增统一诊断的快速与完整模式，按依赖顺序检查桌面、WSL、Docker、Compose、容器、本机端口、代理、账号池聚合状态、上游请求质量和更新一致性，并给出主要故障层与恢复边界。
