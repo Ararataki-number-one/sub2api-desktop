@@ -1,0 +1,222 @@
+# Publishing Sub2API Desktop
+
+This document is for maintainers publishing a shareable Windows release. Sub2API Desktop is an independent community client and must not be described as an official Sub2API application.
+
+## Current 0.5.0 distribution state
+
+Version 0.5.0 is an unsigned test build. `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish an update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
+
+## Release policy
+
+- Use semantic versions and matching Git tags: `vMAJOR.MINOR.PATCH`.
+- Publish immutable artifacts. Never replace a file under an existing tag while keeping the same filename and version.
+- Use GitHub Releases as the public distribution page and source of release notes.
+- State whether the build is Authenticode-signed. Do not describe an unsigned build as trusted or verified merely because a SHA-256 file is present.
+- Do not bundle Sub2API, WSL, Docker, Docker Desktop, Clash, CC Switch, `socat`, accounts, API keys, proxy profiles, or subscriptions.
+- Preserve the non-official-client notice and link to the Sub2API upstream and LGPL-3.0 license in every public release.
+
+## Prerequisites
+
+- A clean Windows build machine or ephemeral Windows CI runner.
+- Node.js `>=22.12 <25` and exactly `pnpm@11.9.0`, matching `package.json`.
+- A clean checkout of the release tag.
+- For signed releases, an Authenticode certificate from a publicly trusted provider or a configured trusted signing service.
+- GitHub permission to create a draft release and upload assets.
+
+Do not keep a PFX file or its password in the repository, build logs, release assets, or an unprotected developer profile.
+
+## Prepare the version
+
+Before tagging a release:
+
+1. Update the version in `package.json`, then run the pinned package manager so any importer metadata in the lockfile remains synchronized.
+2. Update `CHANGELOG.md` with user-visible changes, upgrade notes, and known limitations.
+3. Confirm that `README.md`, both quick-start guides, and `THIRD_PARTY_NOTICES.md` still match the product and bundled dependencies.
+4. Commit the release metadata, then create an annotated tag only after all checks pass.
+
+## Build and test
+
+From a clean checkout:
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test:ci
+pnpm dist:share
+```
+
+`pnpm test:ci` runs the unit suite and the project-local `playwright-core` first-run Electron integration test. It uses an isolated user-data directory and safe-test mode, so it does not start WSL, Docker, Clash, or an existing Sub2API deployment.
+
+`pnpm dist:share` uses `scripts/build-share.ps1` and then the same `scripts/verify-release.ps1` used by release CI. The verifier boots the unpacked application in safe mode; checks the required upstream-verification, metrics, manager, policy, notice, and guide files; restricts the ASAR to compiled application output and package metadata; rejects source maps, sensitive/source-only paths, and the disabled desktop updater; expands the Share ZIP; and recomputes the root, version-directory, and ZIP-internal SHA-256 manifests. A release candidate is invalid if any one of these checks fails.
+
+To rerun only the unified post-package checks:
+
+```powershell
+pnpm verify:release
+```
+
+The verifier supplies `release/win-unpacked/Sub2API Desktop.exe` to `test:packaged:safe`; it never starts the Setup or Portable wrapper. Pass `-RequireAuthenticode` directly to `scripts/verify-release.ps1` only after a real signing identity is configured. Pass `-AllowConfiguredUpdateChannel` only after the repository and signed feed have completed the enablement checklist below.
+
+The real WSL runtime suite is opt-in because it starts existing containers and exercises the configured deployment. It has no developer-machine defaults:
+
+```powershell
+$env:SUB2API_TEST_ALLOW_RUNTIME = "1"
+$env:SUB2API_TEST_DISTRO = "Ubuntu"
+$env:SUB2API_TEST_PROJECT_DIR = "~/sub2api-deploy"
+$env:SUB2API_DESKTOP_TEST_EXECUTABLE = "release/win-unpacked/Sub2API Desktop.exe"
+# Set this only when Playwright is not installed in the project:
+$env:SUB2API_DESKTOP_PLAYWRIGHT_MODULE = "C:\\path\\to\\playwright\\index.mjs"
+pnpm test:integration:wsl
+```
+
+For Clash mode, also set `SUB2API_TEST_NETWORK_MODE=clash` and `SUB2API_TEST_CLASH_PATH`. Optional overrides are `SUB2API_TEST_COMPOSE_FILE`, `SUB2API_TEST_SERVICE_URL`, `SUB2API_TEST_PROXY_PORT`, and `SUB2API_TEST_RELAY_PORT`. The runtime test accepts any non-empty proxy country and verifies that startup preserves the existing Sub2API container ID.
+
+Expected primary artifacts are:
+
+```text
+release/Sub2API-Desktop-Setup-MAJOR.MINOR.PATCH-x64.exe
+release/Sub2API-Desktop-Portable-MAJOR.MINOR.PATCH-x64.exe
+release/Sub2API-Desktop-Share-MAJOR.MINOR.PATCH-x64.zip
+```
+
+Run smoke tests on a clean Windows VM for both documented paths:
+
+- Existing WSL + Compose deployment with matching proxy settings.
+- A machine where prerequisites are missing, to verify that errors are actionable and the client does not silently install external software.
+
+Also verify safe startup, Windows-side `127.0.0.1` health checks, relay persistence, stop/restart behavior, backup and rollback, the original Sub2API web UI, and the `ccswitch:` handoff when CC Switch is already installed.
+
+## Code signing
+
+The current 0.5.0 packages are not Authenticode-signed. The tag workflow intentionally creates an unsigned prerelease draft and must not be treated as the stable public channel.
+
+Public releases should be Authenticode-signed before upload. Configure signing through electron-builder or the selected Windows signing service so that the application executable, Setup installer, and Portable executable are signed with SHA-256 and a trusted timestamp.
+
+For certificate-based electron-builder signing, provide secrets through the protected CI secret store, such as `CSC_LINK` and `CSC_KEY_PASSWORD`. A self-signed certificate is useful for local testing but does not remove public SmartScreen warnings and must not be presented as a trusted public signature.
+
+Verify every final artifact after signing:
+
+```powershell
+Get-AuthenticodeSignature .\release\Sub2API-Desktop-*.exe |
+  Format-Table Path, Status, StatusMessage, SignerCertificate
+```
+
+When the Windows SDK is available, also run:
+
+```powershell
+signtool verify /pa /all /v .\release\Sub2API-Desktop-Setup-*.exe
+signtool verify /pa /all /v .\release\Sub2API-Desktop-Portable-*.exe
+```
+
+Both commands must succeed before the release is called signed. A valid signature does not guarantee immediate SmartScreen reputation; new certificates and low-volume applications may still receive warnings.
+
+### Unsigned builds
+
+If a signing identity is not available:
+
+- Mark the GitHub Release as a pre-release or clearly label it as unsigned.
+- Explain the SmartScreen limitation in the release notes and quick-start guide.
+- Provide `SHA256SUMS.txt` over HTTPS.
+- Keep installation user-initiated. Do not add unattended execution of a downloaded installer.
+- Do not ask users to disable SmartScreen globally.
+
+## Checksums
+
+Generate checksums from the final, signed files. Signing after generating checksums invalidates them.
+
+```powershell
+$artifacts = Get-ChildItem .\release\Sub2API-Desktop-*.exe
+$lines = foreach ($artifact in $artifacts) {
+  $hash = (Get-FileHash $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  "$hash  $($artifact.Name)"
+}
+$lines | Set-Content .\release\SHA256SUMS.txt -Encoding ascii
+```
+
+`scripts/verify-release.ps1` independently recomputes every listed artifact and verifies exact file coverage in the GitHub Release asset set, version directory, and Share ZIP. The root `SHA256SUMS.txt` covers every directly uploaded executable, blockmap, ZIP, quick-start guide, notice, and build-information file. Keep the manual command above as an additional operator check, not as a replacement for the unified verifier.
+
+## GitHub Release
+
+Create a draft release first. Upload at least:
+
+- Setup installer.
+- Portable executable.
+- Share ZIP containing the portable executable, both quick-start guides, notices, and its checksum.
+- `SHA256SUMS.txt`.
+- `THIRD_PARTY_NOTICES.md`.
+
+The release body must include:
+
+- The non-official-client statement.
+- Supported Windows and architecture.
+- Required external software and a link to the appropriate quick-start guide.
+- Signed or unsigned status.
+- Upgrade impact, including whether Sub2API API requests may be interrupted.
+- Known issues and rollback instructions.
+- Links to the Sub2API upstream and LGPL-3.0 license.
+
+The included tag workflow uses two permission boundaries. Its Windows build job has only `contents: read`, runs typecheck, `test:ci`, packaging, the packaged-safe boot, ASAR privacy validation, and all hash checks, then uploads one short-lived Actions artifact. A separate job attached to the `release` environment receives `contents: write` and creates an unsigned prerelease draft from those exact verified bytes. Protect the `release` environment with required reviewers and restrict `v*.*.*` tags with a repository ruleset. The workflow fails instead of replacing an existing Release under the same tag.
+
+Because 0.5.0 is unsigned, do not promote its draft as a normal stable release. Once an Authenticode identity exists, require it in `verify-release.ps1`, download the draft assets on a clean machine, verify them again, and only then publish.
+
+Example manual draft workflow with GitHub CLI:
+
+```powershell
+gh release create vMAJOR.MINOR.PATCH --draft --title "Sub2API Desktop MAJOR.MINOR.PATCH" --notes-file .\release-notes.md
+gh release upload vMAJOR.MINOR.PATCH .\release\Sub2API-Desktop-Setup-MAJOR.MINOR.PATCH-x64.exe
+gh release upload vMAJOR.MINOR.PATCH .\release\Sub2API-Desktop-Portable-MAJOR.MINOR.PATCH-x64.exe
+gh release upload vMAJOR.MINOR.PATCH .\release\SHA256SUMS.txt .\THIRD_PARTY_NOTICES.md
+```
+
+Download the assets from the draft release on a clean machine, verify signatures and hashes again, and only then publish the release.
+
+## Client update manifest
+
+The current manifest format is:
+
+```json
+{
+  "version": "MAJOR.MINOR.PATCH",
+  "url": "https://downloads.example.com/Sub2API-Desktop-Setup-MAJOR.MINOR.PATCH-x64.exe",
+  "sha256": "64 lowercase hexadecimal characters",
+  "notes": "Plain-text release summary",
+  "keyId": "ed25519-public-key-id",
+  "signature": "base64 Ed25519 signature"
+}
+```
+
+The source-only future updater requires both the manifest and package URL to use HTTPS. It rejects credentials, fragments, invalid versions, non-EXE/MSI packages, files larger than 512 MB, and arbitrary redirects. A future embedded stable channel must set `requireSignature=true`; its manifest must carry a valid Ed25519 signature from the matching packaged key. The package bytes must also match the manifest SHA-256.
+
+The future updater allows only a controlled GitHub chain within the same repository: `releases/latest/download` to a versioned Release asset and then to GitHub's official asset hosts. Other cross-site, credentialed, non-default-port, or HTTPS-to-HTTP redirects are rejected. The current 0.5.0 package excludes the updater module and channel/key resources; its workflow deliberately does not generate a manifest. The manifest generator remains a maintainer tool for a future, explicitly enabled feed.
+
+Source metadata intentionally retains an empty `manifestUrl` until a public repository is selected, while current production packages omit update-channel resources entirely. After configuring the GitHub Release repository, publish a manually installed bootstrap build that restores and embeds the reviewed updater, real channel, and trusted key; only subsequent versions can use self-update.
+
+Before enabling the feed, establish a maintainer-owned repository, protect its `release` environment, store `UPDATE_SIGNING_PRIVATE_KEY_BASE64` and `UPDATE_SIGNING_KEY_ID` only in protected secrets, require Authenticode for all executable targets, and restore the updater module, channel/key packaging, and manifest generation as one reviewed change. Verify the matching public key in the bootstrap build, then test a complete bootstrap-to-next-version update. Key rotation requires a separately tested transition plan; changing the single channel `keyId` in place strands older clients.
+
+Before publishing the manifest:
+
+1. Upload the already signed package without changing its bytes.
+2. Confirm that the asset resolves through only the allowed GitHub Release redirect chain and returns `200`.
+3. Verify the manifest Ed25519 signature with the public key embedded in the client.
+4. Recompute the remote file's SHA-256 and compare it with the manifest.
+5. Test update checking and downloading from the immediately previous client version.
+6. Publish the manifest only after the GitHub Release is public and verified.
+
+Ed25519 authenticates the update metadata and SHA-256 binds it to the package bytes, but neither mechanism gives the executable a Windows publisher identity. The current packages still lack Authenticode and may trigger SmartScreen. Automatic installer execution must remain disabled until the downloaded package also has a verified, trusted Authenticode signature.
+
+## Upstream metadata reports
+
+The weekly compatibility workflow produces two machine-readable, metadata-only reports:
+
+- `compatibility-report.json` records the latest stable GitHub Release ID, tag, tag object, resolved commit SHA, publication time, and the SHA-256 result for the already-approved deployment templates.
+- `image-digests.json` uses `docker buildx imagetools inspect` to resolve each configured image reference to an exact registry manifest digest and immutable `repository@sha256:...` reference.
+
+Both reports set `metadataOnly=true` and `changesApplied=false`. The workflow does not run `docker pull`, download image layers, start containers, edit the compatibility policy, or update a user deployment. A GitHub stable-tag/template change or any inspection failure opens a maintenance issue and fails the workflow. Docker manifest digests are separate evidence for manual comparison and do not independently trigger a change alert because this release keeps no second approved-digest baseline. A maintainer must review the evidence, test provision/update/rollback in an isolated WSL/Docker environment, and approve the exact tag, template hashes, and digest before changing policy or publishing compatibility claims.
+
+## Rollback and withdrawal
+
+- Do not mutate an already published artifact or checksum file.
+- For a normal defect, publish a new patch version and point the update manifest to it.
+- For a critical defect, remove or disable the update-manifest entry first, mark the GitHub Release as affected, and publish recovery instructions.
+- Sub2API image rollback and desktop-client rollback are separate. Release notes must say which component is affected.
+- Preserve previous signed installers so users can perform a documented client rollback without changing their Sub2API data.

@@ -1,0 +1,126 @@
+name: Release Windows client
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.12.0
+          cache: pnpm
+
+      - name: Read and verify release metadata
+        id: metadata
+        shell: pwsh
+        run: |
+          $package = Get-Content -Raw package.json | ConvertFrom-Json
+          $expectedTag = "v$($package.version)"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Release tag $env:GITHUB_REF_NAME does not match $expectedTag"
+          }
+          "version=$($package.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run safe CI suite
+        run: pnpm test:ci
+
+      - name: Build Windows x64 packages
+        run: pnpm dist
+
+      - name: Prepare share bundle and checksum manifests
+        shell: pwsh
+        run: ./scripts/build-share.ps1
+
+      - name: Verify packaged startup, ASAR privacy, and all checksums
+        run: pnpm verify:release
+
+      - name: Upload verified release candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sub2api-desktop-${{ steps.metadata.outputs.version }}-x64
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release/Sub2API-Desktop-Setup-${{ steps.metadata.outputs.version }}-x64.exe
+            release/Sub2API-Desktop-Setup-${{ steps.metadata.outputs.version }}-x64.exe.blockmap
+            release/Sub2API-Desktop-Portable-${{ steps.metadata.outputs.version }}-x64.exe
+            release/Sub2API-Desktop-Share-${{ steps.metadata.outputs.version }}-x64.zip
+            release/QUICK_START_zh-CN.md
+            release/QUICK_START_en.md
+            release/THIRD_PARTY_NOTICES.md
+            release/BUILD-INFO.txt
+            release/SHA256SUMS.txt
+            release/RELEASE_NOTES.md
+
+  publish-draft:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sub2api-desktop-${{ needs.build.outputs.version }}-x64
+          path: release
+
+      - name: Create unsigned prerelease draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; use a new immutable version." >&2
+            exit 1
+          fi
+          assets=(
+            "release/Sub2API-Desktop-Setup-$APP_VERSION-x64.exe"
+            "release/Sub2API-Desktop-Setup-$APP_VERSION-x64.exe.blockmap"
+            "release/Sub2API-Desktop-Portable-$APP_VERSION-x64.exe"
+            "release/Sub2API-Desktop-Share-$APP_VERSION-x64.zip"
+            "release/SHA256SUMS.txt"
+            "release/QUICK_START_zh-CN.md"
+            "release/QUICK_START_en.md"
+            "release/THIRD_PARTY_NOTICES.md"
+            "release/BUILD-INFO.txt"
+          )
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --draft \
+            --prerelease \
+            --verify-tag \
+            --notes-file release/RELEASE_NOTES.md \
+            --title "Sub2API Desktop $APP_VERSION (unsigned test build)"

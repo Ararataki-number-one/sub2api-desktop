@@ -1,0 +1,225 @@
+# Sub2API Desktop
+
+Sub2API Desktop 是一个 Windows 一站式客户端，用来管理运行在 WSL + Docker Compose 中的 Sub2API，并把 Sub2API 原网页直接作为客户端主体显示。
+
+它不包含 Codex、聊天或代理编程功能，也不复制 Sub2API 前端。网页来自本机正在运行的 Sub2API，因此服务升级后客户端会自动显示新版原界面。
+
+> [!IMPORTANT]
+> Sub2API Desktop 是独立的社区客户端，不是 Sub2API 官方项目，也不代表 Sub2API 上游维护者。客户端问题与发行包问题请在本客户端仓库处理。
+
+> [!WARNING]
+> 0.5.0 仍是未签名测试构建。目前没有配置维护者自有的公开 GitHub Release 仓库，桌面更新模块、频道和公钥资源不会打入生产包，因此桌面客户端自更新仍未启用。SHA-256 只能校验文件是否一致，不能替代 Windows Authenticode 发布者签名。
+
+## 分享版快速开始
+
+- 中文快速开始：[docs/QUICK_START_zh-CN.md](docs/QUICK_START_zh-CN.md)
+- English quick start: [docs/QUICK_START_en.md](docs/QUICK_START_en.md)
+- 第三方项目与许可证：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+
+分享版不捆绑 Sub2API、WSL、Docker、Docker Desktop、Clash Verge/Clash Verge Rev、CC Switch 或 `socat`，也不提供账号、API 密钥、代理配置或订阅。
+
+已有 WSL + Docker Compose 部署的用户，只需下载 Release、核对 SHA-256、启动客户端，并在“控制中心 > 设置”确认发行版、项目目录和网络模式。全新 Windows 机器仍需准备 WSL2 与安装在所选 WSL 发行版内的 Docker Engine；客户端会检测缺失项，并按固定白名单提供逐步辅助。只有 Clash 代理模式需要另行安装 Clash 和 `socat`。完整步骤见快速开始文档。
+
+Sub2API 官方上游：<https://github.com/Wei-Shaw/sub2api>。上游采用 GNU LGPL-3.0，许可证见 <https://github.com/Wei-Shaw/sub2api/blob/main/LICENSE> 和 <https://www.gnu.org/licenses/lgpl-3.0.html>。
+
+## 解决的问题
+
+当前部署链路为：
+
+```text
+Sub2API 容器
+  -> 当前 Docker 网关地址:17897
+  -> WSL socat
+  -> WSL 127.0.0.1:7897
+  -> Windows Clash Verge
+  -> 代理出口
+```
+
+原来的 `socat` 是临时后台进程，电脑重启、WSL 关闭或执行 `wsl --shutdown` 后会消失。客户端启动时会建立一个无窗口的 WSL 保活会话，自动检查并恢复整条链路，然后打开：
+
+```text
+http://127.0.0.1:8080/admin/ops
+```
+
+## 默认环境
+
+- WSL 发行版：首次设置自动选择 `wsl --list --quiet` 中实际存在的发行版，也可手动修改
+- 项目目录：`~/sub2api-deploy`
+- Compose 文件：自动识别 `docker-compose.yml`、`docker-compose.yaml`、`compose.yml` 或 `compose.yaml`
+- Sub2API 服务：`sub2api`
+- PostgreSQL 服务：`postgres`
+- Redis 服务：`redis`
+- Clash Mixed 端口：`7897`
+- WSL 中转端口：`17897`
+- 镜像：官方 Compose 模板仍声明 `weishaw/sub2api:latest`，但客户端新建和更新时会用独立 override 锁定已验证的 `weishaw/sub2api:<version>@sha256:<index-digest>`
+
+这些值都可以在“控制中心 > 设置”修改。
+
+## 环境检测与辅助安装
+
+0.5.0 的首次设置会统一检测 WSL2、Linux 发行版类型、基础命令、Docker CLI 与 daemon、Docker Compose v2、可用磁盘空间、项目结构，以及 Clash 模式需要的网络工具、`socat` 和用户级 systemd。检测结果按“运行已有部署”“创建新部署”“Clash 中转”“更新”和“诊断”分别判断能力，避免一个非必要缺项阻断所有功能。
+
+客户端仅支持安装在所选 WSL2 发行版内的 Docker Engine；不支持或测试 Docker Desktop 后端。环境辅助也不会捆绑或静默安装系统运行时：它只能打开固定白名单中的 Microsoft、Docker 和 Clash 官方 HTTPS 页面，或在 Ubuntu/Debian 中显示并执行固定软件包列表的可见 `apt-get` 步骤。命令、软件包、发行版、管理员权限与可能需要的重启都会在执行前展示，客户端不接受任意 URL、任意命令或任意包名，也不读取或保存 `sudo` 密码。
+
+## 启动流程
+
+双击客户端后，默认执行安全自动恢复，然后显示 Sub2API 原网页。不需要另外打开或保留 Ubuntu/WSL 终端窗口；客户端打开期间会通过隐藏管道会话保持 WSL 运行。安全自动恢复只会唤醒 WSL、启动 Docker、恢复 Clash 与 `socat`，并启动 Compose 项目中已经存在的 PostgreSQL、Redis 和 Sub2API 容器；它不会创建或重新创建容器，也不会写入 Compose override。
+
+1. 检查 Clash `7897` 端口；未运行时尝试启动 Clash Verge。
+2. 启动或连接设置中选择的 WSL 发行版。
+3. 检查 WSL Docker 服务和 Compose 项目。
+4. 读取当前 `sub2api` Docker 网关。
+5. Clash 模式下检查 WSL 到代理的 HTTPS 可达性，并尽力读取出口国家用于显示。
+6. 通过 WSL 用户级 systemd 恢复并持续托管绑定在 Docker 网关上的 `socat` 中转。
+7. 确认容器代理、服务健康接口和网络出口可达；国家信息不可用不会阻断服务。
+8. 显示 Sub2API 原网页。
+
+如果 WSL 被其他程序关闭，客户端会重新建立隐藏会话并再次执行上述安全恢复。关闭客户端时只释放客户端自己的隐藏会话，不会调用 `wsl --shutdown`，也不会终止其他 WSL 终端或任务。
+
+“启动客户端时自动恢复 Sub2API”在新安装中默认开启，可在“控制中心 > 设置”关闭。若已有容器的代理地址与当前 Docker 网关不一致，安全自动恢复会原样启动容器并显示降级警告，绝不会自动执行 `docker compose up` 或 `--force-recreate`。此时需要在控制中心明确点击“启动 / 恢复链路”，确认后才能按客户端托管配置重新创建 `sub2api` 应用容器。若必需的已有容器缺失，自动恢复会停止并提示手动处理，不会自行创建资源。
+
+客户端还会从 Windows 侧检查设置中的本机服务地址。其 `/health` 返回 200 后才报告服务就绪；看到原网页并且工具栏显示服务可用后，再启动依赖该 API 的程序。
+
+客户端每两分钟执行一次只读健康巡检。切换 Clash 到日本、美国或其他可用节点时，本机 Mixed 端口和 Docker 网关没有变化，因此不会重建容器；出口国家只更新显示。只有连续三次确认服务或网络不可用时，客户端才执行安全自动恢复，并且该恢复仍不会因为国家变化重建容器。用户明确点击“停止应用”后，健康巡检不会把它自动拉起。
+
+## 控制中心
+
+工具栏右侧提供四个入口：
+
+- 刷新：强制刷新 Sub2API 原网页。
+- 运行状态：查看 WSL、Docker、容器、中转、出口和健康状态。
+- 更新：检查官方 Sub2API 发行版，并在确认后备份和更新服务。
+- 设置：修改发行版、目录、端口、页面地址和 Clash 路径。
+
+主要操作：
+
+- `启动 / 恢复链路`：明确执行链路恢复；正常状态下不会重建容器，代理地址变化时会提示并按托管配置重新创建应用容器。
+- `重启应用`：只重启 `sub2api`，不停止 PostgreSQL、Redis 或 Docker 网络。
+- `修复健康检查`：使用客户端独立 Compose override，只重新创建 `sub2api`。
+- `停止应用`：只停止 `sub2api`；数据库和 Redis 保持运行。
+- `备份并更新`：先备份数据库与配置，再拉取最新镜像并只重建 `sub2api`。
+
+0.5.0 还提供统一诊断的两种深度：快速检测用于日常确认桌面进程、WSL、Docker、Compose、容器、本机端口、代理链路和账号池聚合状态；完整检测在此基础上增加官方 Release、Docker 镜像与本地镜像锁的一致性检查。诊断按依赖顺序运行，前置能力缺失时会跳过无意义的后续探测，并给出最可能的故障层和允许的恢复方式。
+
+所有检测都在本机完成。客户端不收集或上传账号详情、聊天内容和原始日志；账号检查只保留聚合计数，导出的脱敏报告也不包含这些内容。
+
+客户端从不执行：
+
+```text
+docker compose down
+docker compose down -v
+```
+
+## 更新与备份
+
+Sub2API 更新前会创建：
+
+```text
+~/sub2api-deploy/backups/YYYYMMDD-HHMMSS-PID/
+  metadata.tsv
+  SHA256SUMS
+  docker-compose.yml
+  .env
+  desktop-compose.override.yml
+  image-before-update.txt
+  sub2api.dump
+```
+
+`sub2api.dump` 是经过 `pg_restore --list` 校验的 PostgreSQL custom-format 归档；`metadata.tsv` 记录备份 ID、数据库、Compose 文件和镜像 ID，`SHA256SUMS` 覆盖恢复所需文件。创建备份时还会在本机保留镜像标签 `sub2api-desktop-backup:<备份ID>`。只有归档、元数据、逐文件 SHA-256 和对应本机镜像全部通过验证时，客户端才会把该备份标记为 `restorable=true` 并允许显式恢复。
+
+旧版本生成的 `sub2api.sql` 目录仍会显示，便于人工导出或迁移，但始终为 `restorable=false`；客户端不会把旧 SQL 文件当作可直接恢复的备份。
+
+客户端先解析 GitHub 最新稳定 Release 的精确 tag 与 commit，再检查同版本 `weishaw/sub2api:<version>` 的 OCI index。只有 index 中存在唯一 `linux/amd64` manifest，且 config digest、OCI version、revision 和 source 分别与 Docker registry、GitHub 版本、commit 和官方仓库完全一致时，才会生成固定候选：
+
+```text
+weishaw/sub2api:<version>@sha256:<index-digest>
+```
+
+用户确认后，客户端只拉取该固定引用并在本机再次核对 RepoDigest、config digest 和 OCI 标签；候选保持一致且 PostgreSQL/配置备份通过完整性验证后，才写入镜像锁并以 `--pull never --no-deps --force-recreate sub2api` 只切换应用容器。它不跟随 `latest`，也不会在更新中重建 PostgreSQL、Redis、网络或数据卷。如果新镜像未通过健康、网络或管理页检查，客户端会尝试使用已保留的本机镜像恢复应用容器。数据库归档恢复是单独的显式操作：执行前会再次验证清单、元数据、归档和镜像；恢复会替换当前 PostgreSQL 数据库并重新创建 `sub2api`，因此必须由用户选择具体备份并确认。
+
+上游检查会分别记录 GitHub 最新稳定 Release 的精确 tag、tag 对象和 commit SHA，以及 Docker registry 当前返回的 manifest digest。每周工作流生成的 JSON 明确标记为 `metadata-only` 和 `changesApplied=false`：它不拉取镜像层、不运行容器，也不修改本机部署。GitHub tag/模板发生变化或任一检查失败时会创建维护 issue；Docker digest 报告只作为人工对比证据，digest 单独变化不会自动告警或更新 Sub2API。实际切换始终必须由用户在客户端中明确确认。
+
+源码保留未来桌面更新频道所需的 Ed25519 清单验证、SHA-256 下载校验和维护工具，清单格式见 `update-manifest.example.json`。当前 0.5.0 没有维护者自有的公开 GitHub Release 仓库，生产包会排除未接入的更新模块、频道和公钥资源，发布流程也不生成更新清单，因此桌面自更新仍未启用。未来必须先配置自有仓库、签名密钥和稳定频道，再发布一个需要手动安装的引导版本；此后的版本才能使用自更新。这套清单签名不等于 Windows Authenticode：当前发行包仍没有 Authenticode 证书，也不会自动执行下载的安装程序。
+
+## 配置隔离
+
+Windows 客户端设置：
+
+```text
+%APPDATA%\Sub2API Desktop\settings.json
+%APPDATA%\Sub2API Desktop\diagnostics\
+```
+
+WSL 客户端托管文件：
+
+```text
+~/.local/share/sub2api-desktop/
+  compose.override.yml
+  relay.pid
+  relay.log
+  operation-journal.tsv
+
+~/.config/systemd/user/
+  sub2api-desktop-relay.service
+```
+
+客户端不会直接改写现有 `docker-compose.yml`。健康检查修复、稳定主机名和代理环境变量都通过独立 override 合并。
+
+管理操作失败、Sub2API 更新失败、统一诊断失败或原网页加载失败时，会在 `diagnostics` 目录自动保留最近 10 份 Markdown 报告。错误卡中的“导出报告”会在 Downloads 生成一份新的报告并打开所在目录。报告仅包含脱敏设置、环境预检、运行状态与退出码、脱敏管理事件、网络探测、镜像锁/验证候选、账号状态聚合计数、5 分钟聚合指标和缺失证据；不包含错误正文、请求或响应正文、聊天记录、账号详情/API 密钥或原始容器日志。可直接把该文件交给新的 AI 对话分析，无需附带本次聊天。
+
+## 添加 OpenAI 账号
+
+客户端显示的是 Sub2API 原网页，账号添加流程保持不变。当前部署中应保留 Sub2API“代理管理”里的 `WSL-Clash`，添加 OpenAI 账号时先选择该代理，再生成新的授权链接。已经兑换失败或显示在截图中的旧授权码不能重复使用。
+
+Sub2API 的 API 密钥页可以通过 `ccswitch:` 协议把配置导入已安装的 CC-Switch。客户端只放行这个明确的自定义协议，其余未知协议仍会被拦截。当前 Windows 环境中 `localhost:8080` 会优先走不可用的 IPv6 回环地址，因此客户端在交给 CC-Switch 前会把导入链接内的 `homepage`、`endpoint` 和用量脚本地址规范为 `127.0.0.1`。安装 0.1.1 或更高版本后需要重新点击一次“导入到 CCS”，再重启使用该配置的程序。
+
+## 开发与维护
+
+项目刻意拆成三个小层次：
+
+```text
+resources/sub2api-manager.sh  WSL、Docker、socat、备份和更新
+electron/                     Windows 生命周期、原网页视图和安全 IPC
+src/                          54px 控制条与本地控制中心
+```
+
+构建要求 Node.js `>=22.12 <25` 和固定的 `pnpm@11.9.0`：
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test:ci
+pnpm build
+pnpm dist
+pnpm dist:share
+```
+
+`pnpm test:ci` 运行单元、静态安全契约和使用隔离配置的首次启动流程，不会启动或修改 WSL、Docker 和现有容器。`pnpm dist:share` 会自动对打包应用运行 `test:packaged:safe`，也可按 `docs/PUBLISHING.md` 单独重跑统一验证脚本。会接触真实 WSL 部署的测试必须显式设置 `SUB2API_TEST_ALLOW_RUNTIME=1`、发行版和项目目录。
+
+`pnpm dist` 生成 Setup 和 Portable；`pnpm dist:share` 还会生成一个干净的版本目录、便携分享 ZIP、签名状态与逐文件 SHA-256，并统一运行打包后安全启动、ASAR 隐私白名单及 ZIP 内外哈希复验。发行包输出到 `release`。
+
+## 分享与发布
+
+公开分发以维护者自有的 GitHub Releases 为准；当前尚未选择这样的仓库。每个 Release 至少应提供 Setup 安装包、Portable 便携包、包含便携版与快速开始的 Share ZIP、`SHA256SUMS.txt`、第三方声明和明确的版本说明。当前标签工作流先在只读 job 中构建和验证，再由 `release` environment 的写权限 job 创建不可覆盖的未签名 prerelease 草稿；维护者复核后才能公开。维护流程、更新清单限制和回滚要求见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。
+
+当前本地发行包没有 Authenticode 代码签名。Windows SmartScreen 可能阻止或警告未知发布者；只有在 Release 来源和 SHA-256 均核对无误后才应继续运行，受管设备应遵循组织策略。未签名包不得静默执行或宣称已获得 Windows 信任。
+
+面向普通用户的公开版本应使用受信任的 Authenticode 证书或可信 Windows 签名服务，并对应用程序、Setup 和 Portable 产物使用 SHA-256 与可信时间戳。签名后必须重新生成校验和，再从 GitHub draft Release 下载并复验签名与哈希。
+
+源码中的未来更新器只允许同一 GitHub 仓库内从 `releases/latest/download` 到版本化资产，再到 GitHub 官方对象存储的受控 HTTPS 跳转；其他跨站或降级跳转会被拒绝。0.5.0 发布工作流不会打包该模块，也不会生成或发布更新清单。未来启用桌面自更新时，必须使用维护者自有仓库和受保护的 Ed25519 私钥生成签名清单，并把匹配的可信公钥随引导版本发布。
+
+## 安全说明
+
+- Sub2API 网页视图只允许导航到本机服务；外部 OAuth 链接交给系统默认浏览器，`ccswitch:` 只交给 Windows 已注册的 CC-Switch。
+- 本地渲染进程启用沙箱和上下文隔离，不具备 Node.js 文件系统权限。
+- WSL 项目路径和端口作为独立参数传给 Bash，不拼接到动态 shell 命令。
+- 日志会遮盖 Bearer、OAuth code 和常见 API Key 形式。
+- 中转只绑定 Docker 网关地址，不监听 `0.0.0.0`。
+- 桌面自更新当前未启用，生产包不包含未接入的更新模块和频道资源；未来稳定频道的更新清单必须通过 Ed25519 签名验证，更新包必须通过 SHA-256 校验。
+- 当前本地发行包没有 Authenticode 证书，Windows 可能显示 SmartScreen 提示。
+
+## 自动恢复验证矩阵
+
+发行前应在真实 WSL 环境依次验证：关闭 WSL 后启动客户端、容器运行且代理匹配、容器运行但代理不匹配、容器停止且代理不匹配、必需容器缺失。后两种不匹配场景必须保持原容器 ID 不变；缺失容器场景必须失败且不得产生新容器。还应确认关闭自动恢复后，客户端启动只执行状态检查。
+
+如果已有容器配置了 Docker `restart` 策略，Docker daemon 启动时可能先于客户端恢复 `socat` 自动拉起容器。客户端不会为消除这个短暂窗口而修改现有 restart policy；恢复完成后会重新检查中转、容器代理和健康接口。

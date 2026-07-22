@@ -1,0 +1,172 @@
+{
+  "schemaVersion": 1,
+  "supported": {
+    "windowsArchitectures": [
+      "x64"
+    ],
+    "wslVersion": 2,
+    "composeMajor": 2,
+    "linuxInstallerDistroIds": [
+      "ubuntu",
+      "debian"
+    ],
+    "minimumFreeBytes": 5368709120
+  },
+  "capabilities": {
+    "diagnose": {
+      "requirements": [
+        { "checkId": "wsl", "acceptedStatuses": ["ready"] },
+        { "checkId": "distro", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl-runtime", "acceptedStatuses": ["ready"] },
+        { "checkId": "manager-tools", "acceptedStatuses": ["ready"] }
+      ]
+    },
+    "runExisting": {
+      "includeClashWhenSelected": true,
+      "requirements": [
+        { "checkId": "wsl", "acceptedStatuses": ["ready"] },
+        { "checkId": "distro", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl-runtime", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl2", "acceptedStatuses": ["ready"] },
+        { "checkId": "manager-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "write-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "docker-cli", "acceptedStatuses": ["ready"] },
+        { "checkId": "docker-daemon", "acceptedStatuses": ["ready"] },
+        { "checkId": "compose", "acceptedStatuses": ["ready"] },
+        { "checkId": "project", "acceptedStatuses": ["ready"] },
+        { "checkId": "compose-services", "acceptedStatuses": ["ready"] }
+      ]
+    },
+    "provision": {
+      "includeClashWhenSelected": true,
+      "requirements": [
+        { "checkId": "wsl", "acceptedStatuses": ["ready"] },
+        { "checkId": "distro", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl-runtime", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl2", "acceptedStatuses": ["ready"] },
+        { "checkId": "manager-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "write-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "download-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "docker-cli", "acceptedStatuses": ["ready"] },
+        { "checkId": "docker-daemon", "acceptedStatuses": ["ready"] },
+        { "checkId": "compose", "acceptedStatuses": ["ready"] },
+        { "checkId": "disk-space", "acceptedStatuses": ["ready"] },
+        { "checkId": "project", "acceptedStatuses": ["warning"] }
+      ]
+    },
+    "clash": {
+      "appliesWhen": "clash",
+      "requirements": [
+        { "checkId": "wsl", "acceptedStatuses": ["ready"] },
+        { "checkId": "distro", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl-runtime", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl2", "acceptedStatuses": ["ready"] },
+        { "checkId": "network-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "socat", "acceptedStatuses": ["ready"] },
+        { "checkId": "user-systemd", "acceptedStatuses": ["ready"] },
+        { "checkId": "clash-app", "acceptedStatuses": ["ready", "warning"] },
+        { "checkId": "clash-port", "acceptedStatuses": ["ready", "warning"] }
+      ]
+    },
+    "update": {
+      "includeClashWhenSelected": true,
+      "requirements": [
+        { "checkId": "wsl", "acceptedStatuses": ["ready"] },
+        { "checkId": "distro", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl-runtime", "acceptedStatuses": ["ready"] },
+        { "checkId": "wsl2", "acceptedStatuses": ["ready"] },
+        { "checkId": "manager-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "write-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "download-tools", "acceptedStatuses": ["ready"] },
+        { "checkId": "docker-cli", "acceptedStatuses": ["ready"] },
+        { "checkId": "docker-daemon", "acceptedStatuses": ["ready"] },
+        { "checkId": "compose", "acceptedStatuses": ["ready"] },
+        { "checkId": "disk-space", "acceptedStatuses": ["ready"] },
+        { "checkId": "project", "acceptedStatuses": ["ready"] },
+        { "checkId": "compose-services", "acceptedStatuses": ["ready"] }
+      ]
+    }
+  },
+  "checks": [
+    { "id": "wsl", "label": "WSL", "source": "windows", "remediationActionIds": ["open-wsl-install"] },
+    { "id": "distro", "label": "WSL 发行版", "source": "windows", "remediationActionIds": ["open-wsl-install"] },
+    { "id": "wsl-runtime", "label": "WSL 初始化", "source": "wsl", "remediationActionIds": ["open-wsl-install"] },
+    { "id": "wsl2", "label": "WSL 版本", "source": "wsl", "remediationActionIds": ["open-wsl-install"] },
+    { "id": "distro-family", "label": "Linux 发行版", "source": "wsl", "remediationActionIds": [] },
+    { "id": "manager-tools", "label": "基础诊断工具", "source": "wsl", "remediationActionIds": ["install-apt-runtime-tools"] },
+    { "id": "write-tools", "label": "安全写入工具", "source": "wsl", "remediationActionIds": ["install-apt-runtime-tools"] },
+    { "id": "download-tools", "label": "下载与校验工具", "source": "wsl", "remediationActionIds": ["install-apt-runtime-tools"] },
+    { "id": "docker-cli", "label": "Docker CLI", "source": "wsl", "remediationActionIds": ["open-docker-engine-install"] },
+    { "id": "docker-daemon", "label": "Docker daemon", "source": "wsl", "remediationActionIds": ["open-docker-postinstall"] },
+    { "id": "compose", "label": "Docker Compose", "source": "wsl", "remediationActionIds": ["open-docker-compose-install"] },
+    { "id": "disk-space", "label": "可用磁盘空间", "source": "wsl", "remediationActionIds": [] },
+    { "id": "project", "label": "Sub2API 项目", "source": "wsl", "remediationActionIds": [] },
+    { "id": "compose-services", "label": "Compose 服务", "source": "wsl", "remediationActionIds": [] },
+    { "id": "service-bind", "label": "Sub2API 端口绑定", "source": "wsl", "remediationActionIds": [] },
+    { "id": "network-tools", "label": "网络诊断工具", "source": "wsl", "remediationActionIds": ["install-apt-clash-tools"] },
+    { "id": "socat", "label": "socat", "source": "wsl", "remediationActionIds": ["install-apt-clash-tools"] },
+    { "id": "user-systemd", "label": "WSL 用户级 systemd", "source": "wsl", "remediationActionIds": ["open-wsl-systemd-guide"] },
+    { "id": "clash-app", "label": "Clash Verge", "source": "windows", "remediationActionIds": ["open-clash-install"] },
+    { "id": "clash-port", "label": "Clash Mixed 端口", "source": "windows", "remediationActionIds": [] }
+  ],
+  "actions": [
+    {
+      "id": "open-wsl-install",
+      "kind": "openOfficialUrl",
+      "url": "https://learn.microsoft.com/windows/wsl/install",
+      "requiresWindowsAdmin": true,
+      "restart": "windows-may-be-required"
+    },
+    {
+      "id": "open-docker-engine-install",
+      "kind": "openOfficialUrl",
+      "url": "https://docs.docker.com/engine/install/",
+      "requiresWindowsAdmin": false,
+      "restart": "distro-may-be-required"
+    },
+    {
+      "id": "open-docker-compose-install",
+      "kind": "openOfficialUrl",
+      "url": "https://docs.docker.com/compose/install/linux/",
+      "requiresWindowsAdmin": false,
+      "restart": "none"
+    },
+    {
+      "id": "open-docker-postinstall",
+      "kind": "openOfficialUrl",
+      "url": "https://docs.docker.com/engine/install/linux-postinstall/",
+      "requiresWindowsAdmin": false,
+      "restart": "distro-may-be-required"
+    },
+    {
+      "id": "open-clash-install",
+      "kind": "openOfficialUrl",
+      "url": "https://github.com/clash-verge-rev/clash-verge-rev/releases",
+      "requiresWindowsAdmin": false,
+      "restart": "none"
+    },
+    {
+      "id": "open-wsl-systemd-guide",
+      "kind": "openOfficialUrl",
+      "url": "https://learn.microsoft.com/windows/wsl/systemd",
+      "requiresWindowsAdmin": false,
+      "restart": "selected-distro-required"
+    },
+    {
+      "id": "install-apt-runtime-tools",
+      "kind": "visibleWslTool",
+      "distroIds": ["ubuntu", "debian"],
+      "packages": ["bash", "ca-certificates", "coreutils", "curl", "diffutils", "findutils", "grep", "iproute2", "mawk", "sed", "util-linux"],
+      "requiresSudo": true,
+      "restart": "none"
+    },
+    {
+      "id": "install-apt-clash-tools",
+      "kind": "visibleWslTool",
+      "distroIds": ["ubuntu", "debian"],
+      "packages": ["iproute2", "socat"],
+      "requiresSudo": true,
+      "restart": "none"
+    }
+  ]
+}

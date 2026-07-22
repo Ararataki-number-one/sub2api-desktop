@@ -1,0 +1,94 @@
+name: Check Sub2API upstream compatibility
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect_metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      requires_maintenance: ${{ steps.outcome.outputs.requires_maintenance }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.12.0
+
+      - name: Record exact GitHub Release and verified template metadata
+        id: compatibility
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/check-upstream-compatibility.mjs --output compatibility-report.json
+
+      - name: Record exact Docker registry manifest digests
+        id: image_metadata
+        continue-on-error: true
+        run: node scripts/record-image-digests.mjs --output image-digests.json
+
+      - name: Explain metadata-only scope
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Upstream metadata inspection"
+            echo
+            echo "This workflow resolves the exact GitHub Release tag/commit and Docker registry manifest digests."
+            echo "It does not pull image layers, run containers, or modify a Sub2API deployment."
+            echo "GitHub tag/template changes and inspection failures trigger maintenance; Docker digests are recorded for manual comparison."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: upstream-compatibility-metadata
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            compatibility-report.json
+            image-digests.json
+
+      - name: Record inspection outcome
+        id: outcome
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ steps.compatibility.outcome }}" == "success" && "${{ steps.image_metadata.outcome }}" == "success" ]]; then
+            echo "requires_maintenance=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "requires_maintenance=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  open_maintenance_issue:
+    needs: inspect_metadata
+    if: needs.inspect_metadata.outputs.requires_maintenance == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open maintenance issue for GitHub/template changes or inspection failures
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title="Sub2API upstream compatibility requires verification"
+          existing="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')"
+          if [[ -z "$existing" ]]; then
+            gh issue create \
+              --title "$title" \
+              --body "The scheduled metadata-only inspection found a new GitHub stable-tag/template state or an inspection failed. Review the workflow artifact, manually compare the recorded Docker manifest digest, test provision/update/rollback in an isolated environment, then update the compatibility policy. Docker digest changes alone do not trigger this issue, and this report did not pull or deploy an image."
+          fi
+          echo "Upstream compatibility metadata requires maintainer review." >&2
+          exit 1

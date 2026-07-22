@@ -1,0 +1,80 @@
+{
+  "input": {
+    "metadata": {
+      "appVersion": "0.2.0-test",
+      "platform": "win32",
+      "arch": "x64",
+      "generatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    "settings": {
+      "distro": "Ubuntu-Test",
+      "projectDir": "~/sub2api-deploy",
+      "serviceUrl": "http://127.0.0.1:8080/admin/ops",
+      "networkMode": "clash"
+    },
+    "status": {
+      "phase": "degraded",
+      "containerRunning": true,
+      "proxyCountry": "US",
+      "serviceReady": false
+    },
+    "events": [
+      "Authorization: Bearer fixture-bearer-token-1234567890",
+      "OAuth callback failed: http://127.0.0.1/callback?code=fixture-oauth-code&state=public-state"
+    ],
+    "logs": [
+      "provider key sk-fixture-secret-key-1234567890",
+      "legacy key ac_fixture-secret-key-1234567890",
+      "profile C:\\Users\\FixtureUser\\AppData\\Roaming\\Sub2API Desktop",
+      "DATABASE_URL=postgres://fixture-user:fixture-database-password@db.internal/sub2api",
+      "REDIS_URL=redis://:fixture-redis-password@redis.internal/0",
+      "profile C:/Users/Fixture User/Downloads/report.md",
+      "config {\"databasePassword\":\"fixture-json-password\"}"
+    ]
+  },
+  "expectedReport": {
+    "metadata": {
+      "appVersion": "0.2.0-test",
+      "platform": "win32",
+      "arch": "x64",
+      "generatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    "settings": {
+      "distro": "Ubuntu-Test",
+      "projectDir": "~/sub2api-deploy",
+      "serviceUrl": "http://127.0.0.1:8080/admin/ops",
+      "networkMode": "clash"
+    },
+    "status": {
+      "phase": "degraded",
+      "containerRunning": true,
+      "proxyCountry": "US",
+      "serviceReady": false
+    },
+    "events": [
+      "Authorization: [REDACTED]",
+      "OAuth callback failed: http://127.0.0.1/callback?code=[REDACTED]&state=public-state"
+    ],
+    "logs": [
+      "provider key sk-[REDACTED]",
+      "legacy key [REDACTED]",
+      "profile %USERPROFILE%\\AppData\\Roaming\\Sub2API Desktop",
+      "DATABASE_URL=postgres://[REDACTED]@db.internal/sub2api",
+      "REDIS_URL=redis://[REDACTED]@redis.internal/0",
+      "profile %USERPROFILE%/Downloads/report.md",
+      "config {\"databasePassword\":\"[REDACTED]\"}"
+    ]
+  },
+  "forbiddenLiterals": [
+    "fixture-bearer-token-1234567890",
+    "fixture-oauth-code",
+    "sk-fixture-secret-key-1234567890",
+    "ac_fixture-secret-key-1234567890",
+    "FixtureUser",
+    "fixture-user",
+    "fixture-database-password",
+    "fixture-redis-password",
+    "Fixture User",
+    "fixture-json-password"
+  ]
+}

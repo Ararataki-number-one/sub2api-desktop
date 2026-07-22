@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "keys": [
+    {
+      "id": "ed25519-b7ec622dd6b299f2",
+      "algorithm": "ed25519",
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEG7IyHGVUhNITHUD+GROUMZn5XvOWdaoMCQ3w0BK0dE=\n-----END PUBLIC KEY-----\n"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const testDirectory = path.dirname(fileURLToPath(import.meta.url));
+const project = path.resolve(testDirectory, "..");
+const managerSource = await fs.readFile(path.join(project, "resources", "sub2api-manager.sh"), "utf8");
+const desktopManagerSource = await fs.readFile(path.join(project, "electron", "wsl-manager.ts"), "utf8");
+const preflightSource = await fs.readFile(path.join(project, "electron", "preflight-service.ts"), "utf8");
+const mainSource = await fs.readFile(path.join(project, "electron", "main.ts"), "utf8");
+
+function bashFunction(name, nextName) {
+  const startMarker = `${name}() {`;
+  const endMarker = `\n${nextName}() {`;
+  const start = managerSource.indexOf(startMarker);
+  const end = managerSource.indexOf(endMarker, start);
+  assert.notEqual(start, -1, `Missing ${name}`);
+  assert.notEqual(end, -1, `Missing boundary after ${name}`);
+  return managerSource.slice(start, end);
+}
+
+test("startup accepts any non-empty proxy country and never rebuilds the existing container", () => {
+  const startup = bashFunction("action_startup", "action_ensure");
+
+  assert.match(startup, /proxy_outbound_ready\s+\|\|\s+fail/);
+  assert.match(startup, /country="\$\(proxy_country\s+\|\|\s+true\)"/);
+  assert.match(startup, /\[\[ -n "\$country" \]\]/);
+  assert.doesNotMatch(startup, /(?:^|[^A-Za-z])TW(?:[^A-Za-z]|$)/m);
+  assert.doesNotMatch(startup, /proxy_country[^\n]*(?:fail|exit|return\s+[1-9])/);
+  assert.doesNotMatch(startup, /compose_managed\s+up|force-recreate/);
+  assert.match(startup, /start_existing_service/);
+});
+
+test("safe integration mode never invokes WSL or the real preflight script", () => {
+  assert.match(desktopManagerSource, /constructor\(private readonly safeTestMode = false\)/);
+  assert.match(desktopManagerSource, /if \(this\.safeTestMode\) \{\s*return \[process\.env\.SUB2API_TEST_DISTRO/);
+  const safeGuard = desktopManagerSource.indexOf("if (this.safeTestMode)");
+  const wslInvocation = desktopManagerSource.indexOf('execFileAsync("wsl.exe"');
+  assert.ok(safeGuard >= 0 && safeGuard < wslInvocation);
+  assert.match(preflightSource, /if \(this\.safeTestMode\) \{[\s\S]*?未访问 .*Docker、Clash/);
+  assert.match(mainSource, /new WslManager\(SAFE_TEST_MODE\)/);
+  assert.match(mainSource, /new PreflightService\(manager, SAFE_TEST_MODE\)/);
+  assert.match(mainSource, /const lock = SAFE_TEST_MODE \|\| app\.requestSingleInstanceLock\(\)/);
+});
+
+test("the WSL manager verifies the exact packaged manager script before execution", () => {
+  const expected = /MANAGER_SCRIPT_SHA256\s*=\s*"([a-f0-9]{64})"/.exec(desktopManagerSource)?.[1];
+  assert.equal(expected, createHash("sha256").update(managerSource).digest("hex"));
+  assert.match(desktopManagerSource, /scriptDigest\s*!==\s*MANAGER_SCRIPT_SHA256/);
+  assert.ok(
+    desktopManagerSource.indexOf("scriptDigest !== MANAGER_SCRIPT_SHA256")
+      < desktopManagerSource.indexOf("child.stdin.end(script)"),
+  );
+});
+
+test("an official release integrity mismatch emits a standalone diagnostic", () => {
+  assert.match(mainSource, /if \(release\.installable\) \{/);
+  assert.match(mainSource, /lastBlockedReleaseFingerprint/);
+  assert.match(mainSource, /writeAutomaticDiagnostic\([\s\S]*?官方更新一致性校验已阻止[\s\S]*?null,[\s\S]*?\)/);
+});
+
+test("the embedded Sub2API page cannot send active requests or load scripts cross-origin", () => {
+  assert.match(mainSource, /BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES\s*=\s*new Set\(\["subFrame", "script", "xhr", "ping", "webSocket"\]\)/);
+  assert.match(mainSource, /BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES\.has\(details\.resourceType\)\s*&&\s*!isLocalServiceUrl\(details\.url\)/);
+});
+
+test("request quality monitoring cannot trigger runtime recovery", () => {
+  const start = mainSource.indexOf("async function monitorRequestQuality");
+  const end = mainSource.indexOf("async function runSelfCheck", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const monitor = mainSource.slice(start, end);
+
+  assert.match(monitor, /opsMetricsService\.collect/);
+  assert.doesNotMatch(monitor, /manager\.|keepalive\.|runAction\(|startManagedRuntime\(|scheduleAutomaticRecovery\(/);
+});

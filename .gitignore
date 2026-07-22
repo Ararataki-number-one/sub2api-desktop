@@ -1,0 +1,12 @@
+node_modules/
+dist-electron/
+dist-renderer/
+release/
+test-results/
+.tools/
+*.log
+.vite/
+smoke-*.png
+.env
+.env.*
+!.env.example
