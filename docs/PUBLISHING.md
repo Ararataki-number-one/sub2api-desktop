@@ -4,7 +4,7 @@ This document is for maintainers publishing a shareable Windows release. Sub2API
 
 ## Current 0.5.0 distribution state
 
-Version 0.5.0 is an unsigned test build. `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish an update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
+Version 0.5.0 is an unsigned test build. The maintainer repository is `https://github.com/Ararataki-number-one/sub2api-desktop`; `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish an update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
 
 ## Release policy
 
@@ -189,7 +189,7 @@ The source-only future updater requires both the manifest and package URL to use
 
 The future updater allows only a controlled GitHub chain within the same repository: `releases/latest/download` to a versioned Release asset and then to GitHub's official asset hosts. Other cross-site, credentialed, non-default-port, or HTTPS-to-HTTP redirects are rejected. The current 0.5.0 package excludes the updater module and channel/key resources; its workflow deliberately does not generate a manifest. The manifest generator remains a maintainer tool for a future, explicitly enabled feed.
 
-Source metadata intentionally retains an empty `manifestUrl` until a public repository is selected, while current production packages omit update-channel resources entirely. After configuring the GitHub Release repository, publish a manually installed bootstrap build that restores and embeds the reviewed updater, real channel, and trusted key; only subsequent versions can use self-update.
+Source metadata intentionally retains an empty `manifestUrl`, while current production packages omit update-channel resources entirely. After configuring a signed GitHub Release channel, publish a manually installed bootstrap build that restores and embeds the reviewed updater, real channel, and trusted key; only subsequent versions can use self-update.
 
 Before enabling the feed, establish a maintainer-owned repository, protect its `release` environment, store `UPDATE_SIGNING_PRIVATE_KEY_BASE64` and `UPDATE_SIGNING_KEY_ID` only in protected secrets, require Authenticode for all executable targets, and restore the updater module, channel/key packaging, and manifest generation as one reviewed change. Verify the matching public key in the bootstrap build, then test a complete bootstrap-to-next-version update. Key rotation requires a separately tested transition plan; changing the single channel `keyId` in place strands older clients.
 

@@ -8,7 +8,7 @@ Sub2API Desktop 是一个 Windows 一站式客户端，用来管理运行在 WSL
 > Sub2API Desktop 是独立的社区客户端，不是 Sub2API 官方项目，也不代表 Sub2API 上游维护者。客户端问题与发行包问题请在本客户端仓库处理。
 
 > [!WARNING]
-> 0.5.0 仍是未签名测试构建。目前没有配置维护者自有的公开 GitHub Release 仓库，桌面更新模块、频道和公钥资源不会打入生产包，因此桌面客户端自更新仍未启用。SHA-256 只能校验文件是否一致，不能替代 Windows Authenticode 发布者签名。
+> 0.5.0 仍是未签名测试构建。维护者公开仓库是 <https://github.com/Ararataki-number-one/sub2api-desktop>，但桌面更新模块、频道和公钥资源不会打入生产包，因此桌面客户端自更新仍未启用。SHA-256 只能校验文件是否一致，不能替代 Windows Authenticode 发布者签名。
 
 ## 分享版快速开始
 
