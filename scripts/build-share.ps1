@@ -64,7 +64,7 @@ try {
     "Sub2API Desktop $version",
     "Platform: Windows $arch",
     "This is an independent community client, not an official Sub2API release.",
-    "Desktop self-update: disabled; no maintainer-owned public release repository is configured."
+    "Desktop self-update: disabled; the public repository exists, but a signed update channel is not configured."
   ) + $signatureLines
   [System.IO.File]::WriteAllLines((Join-Path $deliverable "BUILD-INFO.txt"), $buildInfo)
 
@@ -93,7 +93,7 @@ Sub2API Desktop is an independent community client and is not affiliated with or
 - Self-check: quick mode covers the local runtime, authenticated aggregate account counts and upstream quality; full mode also verifies the official GitHub/Docker update chain
 - Environment assistance: only fixed official documentation links and visible allowlisted Ubuntu/Debian package steps are available; Docker Desktop is not supported
 - Security: old non-loopback API bindings are reported, the packaged WSL manager script is SHA-256 checked at runtime, and diagnostic reports exclude chat history, account details and raw container logs
-- Desktop self-update: disabled because no maintainer-owned public GitHub Release repository is configured
+- Desktop self-update: disabled because a signed GitHub Release update channel is not configured
 - Sub2API update reports: metadata-only; exact GitHub Release identity and Docker registry digest checks do not pull images, run containers, or change the deployment
 - Upgrade impact: an explicitly confirmed Sub2API image update can briefly interrupt API requests
 
