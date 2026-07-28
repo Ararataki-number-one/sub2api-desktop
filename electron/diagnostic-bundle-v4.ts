@@ -14,6 +14,10 @@ import {
   REMEDIATION_ACTION_IDS,
   type RemediationActionId,
 } from "./remediation-policy.js";
+import {
+  sanitizeWebSurfaceEvidence,
+  type WebSurfaceEvidenceV1,
+} from "./web-surface-health.js";
 
 export const DIAGNOSTIC_BUNDLE_SCHEMA_VERSION = 4 as const;
 export const DIAGNOSTIC_BUNDLE_PRIVACY_LEVEL = "metadata-only" as const;
@@ -93,6 +97,20 @@ export const DIAGNOSTIC_TRIGGER_LAYERS = Object.freeze({
   "setup.journal-corrupt": "desktop",
   "setup.runtime-error": "desktop",
   "desktop.webview-load-failed": "desktop",
+  "desktop.shell.load-failed": "desktop",
+  "desktop.shell.renderer-gone": "desktop",
+  "desktop.shell.unresponsive": "desktop",
+  "desktop.shell.ready-timeout": "desktop",
+  "desktop.shell.blank-after-ready": "desktop",
+  "desktop.shell.recovery-exhausted": "desktop",
+  "desktop.service-view.navigation-failed": "desktop",
+  "desktop.service-view.blank-after-load": "desktop",
+  "desktop.service-view.blank-after-ready": "desktop",
+  "desktop.service-view.renderer-gone": "desktop",
+  "desktop.service-view.unresponsive": "desktop",
+  "desktop.service-view.resource-policy-blocked": "desktop",
+  "desktop.service-view.recovery-exhausted": "desktop",
+  "desktop.gpu-process-gone": "desktop",
   "settings.save-failed": "desktop",
   "settings.startup-failed": "desktop",
   "update.release-check-failed": "update-integrity",
@@ -117,6 +135,23 @@ export interface DiagnosticConversationBinding<T> {
 const CONVERSATION_TRIGGER_CODES = new Set<DiagnosticTriggerCode>([
   "conversation.failure-observed",
   "conversation.check-unobserved",
+]);
+
+const WEB_SURFACE_TRIGGER_CODES = new Set<DiagnosticTriggerCode>([
+  "desktop.shell.load-failed",
+  "desktop.shell.renderer-gone",
+  "desktop.shell.unresponsive",
+  "desktop.shell.ready-timeout",
+  "desktop.shell.blank-after-ready",
+  "desktop.shell.recovery-exhausted",
+  "desktop.service-view.navigation-failed",
+  "desktop.service-view.blank-after-load",
+  "desktop.service-view.blank-after-ready",
+  "desktop.service-view.renderer-gone",
+  "desktop.service-view.unresponsive",
+  "desktop.service-view.resource-policy-blocked",
+  "desktop.service-view.recovery-exhausted",
+  "desktop.gpu-process-gone",
 ]);
 
 export function diagnosticTrigger(code: DiagnosticTriggerCode): DiagnosticTriggerV4 {
@@ -379,6 +414,7 @@ export interface DiagnosticSnapshotV4 {
   selfCheck: SelfCheckSummaryV4 | null;
   setupJournal: SetupJournalSummaryV4;
   runtime: RuntimeEvidenceV4;
+  webSurface?: WebSurfaceEvidenceV1 | null;
   conversationFailure: ConversationFailureV4 | null;
   accountPool: AccountPoolCountsV4 | null;
   requestQuality: RequestQualityV4 | null;
@@ -489,6 +525,20 @@ const SENSITIVE_CODE_SEGMENT = /(?:^|[._:-])(?:secret|token|cookie|password|pass
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function ownDataProperty(
+  source: Record<string, unknown>,
+  key: string,
+): { present: boolean; value: unknown } {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key);
+    return descriptor && "value" in descriptor
+      ? { present: true, value: descriptor.value }
+      : { present: false, value: undefined };
+  } catch {
+    return { present: false, value: undefined };
+  }
 }
 
 function enumValue<T extends string>(value: unknown, values: ReadonlySet<T>, fallback: T): T {
@@ -1054,6 +1104,9 @@ export function sanitizeDiagnosticSnapshotV4(
   });
   const setupJournal = sanitizeSetupJournal(firstDefined(source.setupJournal, source.setupJournalSummary));
   const requestQuality = sanitizeRequestQuality(firstDefined(source.requestQuality, source.incident, source.metrics));
+  const webSurfaceProperty = ownDataProperty(source, "webSurface");
+  const hasWebSurface = webSurfaceProperty.present;
+  const webSurface = hasWebSurface ? sanitizeWebSurfaceEvidence(webSurfaceProperty.value) : undefined;
   const verifiedUpdateCandidate = sanitizeVerifiedUpdateCandidate(firstDefined(
     source.verifiedUpdateCandidate,
     source.verifiedRelease,
@@ -1066,6 +1119,9 @@ export function sanitizeDiagnosticSnapshotV4(
   if (fault.layer === "unknown") missingEvidence.push("diagnosis.primary-fault");
   if (fault.layer === "update-integrity" && !verifiedUpdateCandidate) {
     missingEvidence.push("update-candidate.verification");
+  }
+  if (WEB_SURFACE_TRIGGER_CODES.has(triggerCode) && !webSurface) {
+    missingEvidence.push("web-surface.snapshot");
   }
   for (const evidenceSource of requestQuality?.missingEvidence ?? []) {
     missingEvidence.push(`request-quality.${evidenceSource}`);
@@ -1101,6 +1157,7 @@ export function sanitizeDiagnosticSnapshotV4(
     selfCheck,
     setupJournal,
     runtime: sanitizeRuntime(source.runtime),
+    ...(hasWebSurface ? { webSurface } : {}),
     conversationFailure: sanitizeConversationFailure(firstDefined(source.conversationFailure, source.observation)),
     accountPool: sanitizeAccountPool(firstDefined(source.accountPool, source.accountHealth)),
     requestQuality,
@@ -1132,6 +1189,34 @@ function reportList(items: readonly string[], empty: string): string[] {
   return items.length ? items.map((item) => `- \`${item}\``) : [`- ${empty}`];
 }
 
+function webSurfaceReport(webSurface: WebSurfaceEvidenceV1 | null | undefined): string[] {
+  if (webSurface === undefined) return [];
+  if (webSurface === null) {
+    return [
+      "## 网页显示层证据",
+      "",
+      "- 页面显示证据不可用；不得据此推断 WSL、Docker、账号或上游故障。",
+      "- 本报告没有采集网页 URL、DOM 正文、控制台错误、登录信息或本地路径。",
+      "",
+    ];
+  }
+  const blocked = webSurface.blockedResourceCounts;
+  return [
+    "## 网页显示层证据",
+    "",
+    `- 显示范围（安全枚举）：\`${webSurface.surface}\``,
+    `- 显示状态（安全枚举）：\`${webSurface.state}\``,
+    `- 来源类别 / 文档状态：\`${webSurface.originClass}\` / \`${webSurface.readyState}\``,
+    `- 网络错误类别 / 进程退出原因：\`${webSurface.netErrorClass}\` / \`${webSurface.processReason}\``,
+    `- 页面结构元数据：body=${String(webSurface.bodyPresent)}，元素数量分桶=\`${webSurface.elementCountBucket}\`，首次内容绘制=${String(webSurface.firstContentfulPaintObserved)}`,
+    `- 安全策略拦截计数：script=${blocked.script}，xhr=${blocked.xhr}，websocket=${blocked.websocket}，subframe=${blocked.subframe}，other=${blocked.other}`,
+    `- 页面恢复阶段 / 结果：\`${webSurface.recoveryStage}\` / \`${webSurface.recoveryResult}\``,
+    "- 这些字段只能区分桌面 shell、Sub2API service view、缓存/渲染进程和官方前端资源问题；服务健康时不得因此重启 WSL、Docker 或容器。",
+    "- 本报告没有采集网页 URL、DOM 正文、控制台错误、登录信息、账号信息、Token、Cookie 或本地路径。",
+    "",
+  ];
+}
+
 /** The Markdown view is derived only from the already-sanitized JSON snapshot. */
 export function buildDiagnosticReportV4(snapshot: DiagnosticSnapshotV4): string {
   const provenance = snapshot.application.provenance;
@@ -1141,6 +1226,9 @@ export function buildDiagnosticReportV4(snapshot: DiagnosticSnapshotV4): string 
     : snapshot.conversationFailure
       ? "A metadata-only observation of the failed conversation is included."
       : "No conversation-specific observation is included.";
+  const webSurfaceSection = Object.hasOwn(snapshot, "webSurface")
+    ? webSurfaceReport(snapshot.webSurface)
+    : [];
   return [
     "# Sub2API Desktop Support Bundle",
     "",
@@ -1170,6 +1258,7 @@ export function buildDiagnosticReportV4(snapshot: DiagnosticSnapshotV4): string 
     "",
     conversationScope,
     "",
+    ...webSurfaceSection,
     "## Missing evidence",
     "",
     ...reportList(snapshot.missingEvidence, "None recorded."),

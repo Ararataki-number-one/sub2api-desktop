@@ -1,0 +1,85 @@
+:root {
+  color: #29323b;
+  background: #f5f7fa;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  overflow: hidden;
+  background: #f5f7fa;
+}
+
+.boot-fallback {
+  width: min(440px, calc(100% - 40px));
+  height: 100%;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.boot-fallback__mark {
+  width: 50px;
+  height: 50px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 5px;
+  border-radius: 14px;
+  color: #ffffff;
+  background: #176e72;
+  box-shadow: 0 10px 28px rgba(16, 40, 67, 0.16);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.boot-fallback strong {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.boot-fallback > span:not(.boot-fallback__mark) {
+  color: #71808a;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.boot-fallback__progress {
+  width: 132px;
+  height: 4px;
+  overflow: hidden;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: #e1e8ea;
+}
+
+.boot-fallback__progress::after {
+  content: "";
+  display: block;
+  width: 45%;
+  height: 100%;
+  border-radius: inherit;
+  background: #3f7c80;
+  animation: boot-progress 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes boot-progress {
+  from { transform: translateX(-10%); }
+  to { transform: translateX(135%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-fallback__progress::after { animation: none; }
+}

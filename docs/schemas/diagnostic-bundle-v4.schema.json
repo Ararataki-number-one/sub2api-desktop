@@ -54,6 +54,20 @@
         "setup.journal-corrupt",
         "setup.runtime-error",
         "desktop.webview-load-failed",
+        "desktop.shell.load-failed",
+        "desktop.shell.renderer-gone",
+        "desktop.shell.unresponsive",
+        "desktop.shell.ready-timeout",
+        "desktop.shell.blank-after-ready",
+        "desktop.shell.recovery-exhausted",
+        "desktop.service-view.navigation-failed",
+        "desktop.service-view.blank-after-load",
+        "desktop.service-view.blank-after-ready",
+        "desktop.service-view.renderer-gone",
+        "desktop.service-view.unresponsive",
+        "desktop.service-view.resource-policy-blocked",
+        "desktop.service-view.recovery-exhausted",
+        "desktop.gpu-process-gone",
         "settings.save-failed",
         "settings.startup-failed",
         "update.release-check-failed"
@@ -74,6 +88,12 @@
     },
     "setupJournal": { "$ref": "#/$defs/setupJournal" },
     "runtime": { "$ref": "#/$defs/runtime" },
+    "webSurface": {
+      "anyOf": [
+        { "$ref": "#/$defs/webSurface" },
+        { "type": "null" }
+      ]
+    },
     "conversationFailure": {
       "anyOf": [
         { "$ref": "#/$defs/conversationFailure" },
@@ -278,6 +298,51 @@
       }
     },
     "containerState": { "enum": ["running", "stopped", "missing", "unhealthy", "unknown"] },
+    "webSurface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "surface",
+        "state",
+        "originClass",
+        "readyState",
+        "netErrorClass",
+        "processReason",
+        "bodyPresent",
+        "elementCountBucket",
+        "firstContentfulPaintObserved",
+        "blockedResourceCounts",
+        "recoveryStage",
+        "recoveryResult"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "surface": { "enum": ["desktop-shell", "service-view"] },
+        "state": { "enum": ["unknown", "pending", "healthy", "suspected-blank", "load-failed", "process-gone", "unresponsive"] },
+        "originClass": { "enum": ["unknown", "desktop-file", "local-service", "dev-loopback", "electron-internal"] },
+        "readyState": { "enum": ["unknown", "loading", "interactive", "complete"] },
+        "netErrorClass": { "enum": ["none", "aborted", "dns", "connection", "timeout", "tls", "blocked", "http", "unknown"] },
+        "processReason": { "enum": ["none", "clean-exit", "abnormal-exit", "killed", "crashed", "oom", "launch-failed", "integrity-failure", "unresponsive", "unknown"] },
+        "bodyPresent": { "$ref": "#/$defs/nullableBoolean" },
+        "elementCountBucket": { "enum": ["unknown", "0", "1-4", "5+"] },
+        "firstContentfulPaintObserved": { "$ref": "#/$defs/nullableBoolean" },
+        "blockedResourceCounts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["script", "xhr", "websocket", "subframe", "other"],
+          "properties": {
+            "script": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "xhr": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "websocket": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "subframe": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "other": { "type": "integer", "minimum": 0, "maximum": 1000 }
+          }
+        },
+        "recoveryStage": { "enum": ["none", "reload-ignoring-cache", "clear-web-cache", "recreate-service-view", "reload-shell", "recreate-shell", "exhausted"] },
+        "recoveryResult": { "enum": ["none", "pending", "succeeded", "failed", "exhausted"] }
+      }
+    },
     "conversationFailure": {
       "type": "object",
       "additionalProperties": false,

@@ -332,6 +332,7 @@ foreach ($requiredEntry in @(
   "dist-electron/setup-network.js",
   "dist-electron/setup-orchestrator.js",
   "dist-electron/support-archive.js",
+  "dist-electron/web-surface-health.js",
   "dist-electron/windows-prerequisites.js",
   "dist-renderer/index.html"
 )) {

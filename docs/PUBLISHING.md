@@ -2,9 +2,9 @@
 
 This document is for maintainers publishing a shareable Windows release. Sub2API Desktop is an independent community client and must not be described as an official Sub2API application.
 
-## Current 0.6.0 distribution state
+## Current 0.6.1 distribution state
 
-Version 0.6.0 is an unsigned test build. The public maintainer repository is `https://github.com/Ararataki-number-one/sub2api-desktop`; `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish a desktop update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
+Version 0.6.1 is an unsigned test build. The public maintainer repository is `https://github.com/Ararataki-number-one/sub2api-desktop`; `resources/release-channel.json` retains an empty `manifestUrl`, and production packages exclude the dormant updater module, channel, and trusted-key resources. The release workflow does not generate or publish a desktop update manifest, so desktop self-update is disabled. Do not describe SHA-256 or the source-only Ed25519-capable updater as an Authenticode publisher identity or as an active update service.
 
 The repository does not yet declare a license for the desktop client's own source code. Third-party notices do not grant a license to this repository. Treat redistribution and derivative-work permission as unresolved until the maintainer deliberately selects and adds a client license; do not infer one from the Sub2API upstream license.
 
@@ -92,11 +92,11 @@ Run smoke tests on disposable Windows VMs for both documented paths:
 - A restricted network where WSL cannot directly reach the fixed Docker `apt` source: verify automatic fallback uses only the configured Windows loopback Clash port; mirrored WSL uses loopback, NAT binds only a verified WSL/Hyper-V private interface, and `apt`/`curl` receive temporary explicit proxy options.
 - Clash port closed, proxy handshake rejected, and TLS certificate validation failed: verify setup pauses with the matching stable code, preserves its journal, never binds `0.0.0.0`, and never retries with insecure TLS.
 
-Also verify safe startup, Windows-side `127.0.0.1` health checks, PostgreSQL/Redis classification, relay persistence, stop/restart behavior, backup and rollback, the original Sub2API web UI, the `ccswitch:` handoff, the loopback observation gateway, conversation-failure classifications, and a v4 support bundle opened in a clean AI session without chat history.
+Also verify safe startup, Windows-side `127.0.0.1` health checks, PostgreSQL/Redis classification, relay persistence, stop/restart behavior, backup and rollback, the original Sub2API web UI, the `ccswitch:` handoff, the loopback observation gateway, conversation-failure classifications, and a v4 support bundle opened in a clean AI session without chat history. For 0.6.1, separately reproduce a blank Sub2API view with the toolbar still visible and a blank desktop shell with the toolbar absent. Confirm bounded automatic recovery, `Alt`-menu recovery, recovery-card actions, and metadata-only evidence. Confirm that recovery preserves cookies, localStorage, IndexedDB, the existing container ID, WSL/Docker state, and database contents.
 
 ## Code signing
 
-The current 0.6.0 packages are not Authenticode-signed. The tag workflow intentionally creates an unsigned prerelease draft and must not be treated as the stable public channel.
+The current 0.6.1 packages are not Authenticode-signed. The tag workflow intentionally creates an unsigned prerelease draft and must not be treated as the stable public channel.
 
 Public releases should be Authenticode-signed before upload. Configure signing through electron-builder or the selected Windows signing service so that the application executable, Setup installer, and Portable executable are signed with SHA-256 and a trusted timestamp.
 
@@ -169,7 +169,7 @@ The release body must include:
 
 The included tag workflow uses two permission boundaries. Its Windows build job has only `contents: read`, checks that the tag is annotated, resolves to checked-out `HEAD`, matches the event commit, and is reachable from `origin/main`. It runs typecheck and `test:ci` while the checked-in provenance is still the honest development form, stamps exact release provenance only after tests pass, then performs packaging, packaged-safe boot, ASAR privacy validation, and all hash checks. To avoid retaining two identical Portable copies, the one-day Actions artifact carries Setup, Share ZIP, checksums, and small documents with transport compression disabled. The publish job first compares the remote annotated tag object's SHA with the object verified by the build, then extracts Portable from the already verified Share ZIP and rechecks the complete root `SHA256SUMS.txt`. A separate job attached to the `release` environment receives `contents: write` and creates an unsigned prerelease draft from those exact verified bytes. Protect the `release` environment with required reviewers and restrict `v*.*.*` tags with a repository ruleset. The workflow fails instead of replacing an existing Release under the same tag.
 
-Because 0.6.0 is unsigned, do not promote its draft as a normal stable release. Once an Authenticode identity exists, require it in `verify-release.ps1`, download the draft assets on a clean machine, verify them again, and only then publish.
+Because 0.6.1 is unsigned, do not promote its draft as a normal stable release. Once an Authenticode identity exists, require it in `verify-release.ps1`, download the draft assets on a clean machine, verify them again, and only then publish.
 
 Example manual draft workflow with GitHub CLI:
 
@@ -201,7 +201,7 @@ The current manifest format is:
 
 The source-only future updater requires both the manifest and package URL to use HTTPS. It rejects credentials, fragments, invalid versions, non-EXE/MSI packages, files larger than 512 MB, and arbitrary redirects. A future embedded stable channel must set `requireSignature=true`; its manifest must carry a valid Ed25519 signature from the matching packaged key. The package bytes must also match the manifest SHA-256.
 
-The future updater allows only a controlled GitHub chain within the same repository: `releases/latest/download` to a versioned Release asset and then to GitHub's official asset hosts. Other cross-site, credentialed, non-default-port, or HTTPS-to-HTTP redirects are rejected. The current 0.6.0 package excludes the updater module and channel/key resources; its workflow deliberately does not generate a desktop update manifest. The manifest generator remains a maintainer tool for a future, explicitly enabled feed.
+The future updater allows only a controlled GitHub chain within the same repository: `releases/latest/download` to a versioned Release asset and then to GitHub's official asset hosts. Other cross-site, credentialed, non-default-port, or HTTPS-to-HTTP redirects are rejected. The current 0.6.1 package excludes the updater module and channel/key resources; its workflow deliberately does not generate a desktop update manifest. The manifest generator remains a maintainer tool for a future, explicitly enabled feed.
 
 Source metadata intentionally retains an empty `manifestUrl`, while current production packages omit update-channel resources entirely. After configuring a signed GitHub Release channel, publish a manually installed bootstrap build that restores and embeds the reviewed updater, real channel, and trusted key; only subsequent versions can use self-update.
 

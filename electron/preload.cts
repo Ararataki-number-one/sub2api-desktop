@@ -21,6 +21,8 @@ import type {
   SetupJournalV1,
   SetupProgress,
   ConversationFailureDiagnosis,
+  WebSurfaceRecoveryResult,
+  WebSurfaceUiState,
 } from "./types.js";
 
 const api = {
@@ -32,6 +34,9 @@ const api = {
     ipcRenderer.invoke("desktop:run", action),
   setOverlay: (visible: boolean): Promise<void> => ipcRenderer.invoke("desktop:setOverlay", visible),
   reloadService: (): Promise<void> => ipcRenderer.invoke("desktop:reloadService"),
+  rendererReady: (state: "ready" | "fatal" = "ready"): Promise<void> =>
+    ipcRenderer.invoke("desktop:rendererReady", state),
+  recoverServicePage: (): Promise<WebSurfaceRecoveryResult> => ipcRenderer.invoke("desktop:recoverServicePage"),
   checkOfficialRelease: (force = false): Promise<VerifiedUpstreamRelease> =>
     ipcRenderer.invoke("desktop:officialRelease", force),
   preflight: (settings?: DesktopSettings): Promise<PreflightResult> => ipcRenderer.invoke("desktop:preflight", settings),
@@ -66,6 +71,11 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, visible: boolean) => callback(visible);
     ipcRenderer.on("desktop:viewState", listener);
     return () => ipcRenderer.removeListener("desktop:viewState", listener);
+  },
+  onWebSurfaceState: (callback: (state: WebSurfaceUiState) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: WebSurfaceUiState) => callback(state);
+    ipcRenderer.on("desktop:webSurfaceState", listener);
+    return () => ipcRenderer.removeListener("desktop:webSurfaceState", listener);
   },
   onRequestQuality: (callback: (state: RequestQualityState) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: RequestQualityState) => callback(state);

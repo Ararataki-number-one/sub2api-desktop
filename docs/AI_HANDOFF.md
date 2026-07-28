@@ -34,6 +34,40 @@ Windows -> WSL -> Docker Engine -> Compose/containers -> Sub2API HTTP
 Check `runtime.observedAt` before relying on runtime evidence. A null timestamp
 means freshness could not be established and must be reported as a limitation.
 
+When `webSurface` is present, treat it as a separate desktop display layer.
+`surface=desktop-shell` describes the client's trusted local control UI;
+`surface=service-view` describes the embedded official Sub2API web UI. A
+healthy local service together with `suspected-blank`, `process-gone`, or
+`unresponsive` is evidence for a cache, Electron renderer, GPU, resource-policy,
+or official frontend problem—not evidence that WSL, Docker, the account pool,
+or the database is broken.
+
+`desktop.shell.blank-after-ready` has a narrow meaning: the trusted client shell
+had already reached ready state, then a metadata-only probe confirmed that it
+became blank. `desktop.shell.recovery-exhausted` means both fixed shell display
+stages, `reload-shell` and `recreate-shell`, failed. Neither code authorizes a
+WSL, Docker, Compose, container, database, or account-pool restart.
+
+Do not merge `desktop.service-view.blank-after-ready` with
+`desktop.service-view.blank-after-load`. The former means the logged-in service
+view had already rendered successfully and only became blank during same-page
+navigation or a later metadata-only recheck; the latter belongs to the initial
+load. Both are display-only evidence. When Sub2API health remains good, preserve
+the login session and deployment and never restart WSL, Docker, or containers.
+
+Use only the fixed `webSurface` enums, boolean/null probes, element-count bucket,
+aggregate blocked-resource counts, and recovery stage/result. The bundle never
+contains the page URL, query string, DOM text, HTML, console messages, account
+details, Token, Cookie, login storage, screenshot, local user path, or container
+logs. Do not ask the user to supply those excluded values.
+
+If `desktop.service-view.resource-policy-blocked` is reported, compare the exact
+verified client source with the exact official Sub2API frontend revision. Never
+recommend allowing an arbitrary origin. If safe page recovery is exhausted
+while the service remains healthy, preserve the deployment and diagnose the
+official frontend/cache/display path; do not restart WSL, Docker, Compose, or
+containers.
+
 An HTTP 503 from `/responses` is not, by itself, proof that WSL or Docker is
 broken. Compare `conversationFailure`, `runtime.serviceHealth`, account pool
 counts, proxy probes, and aggregate request-quality metrics. A healthy local

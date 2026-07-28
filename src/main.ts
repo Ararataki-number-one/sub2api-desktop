@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FolderOpen,
   Gauge,
   Globe2,
   HardDrive,
@@ -30,6 +31,7 @@ import type {
   BackupCleanupPreview,
   AccountHealthSnapshot,
   BootstrapData,
+  DiagnosticReportScope,
   DesktopSettings,
   EnvironmentInstallActionId,
   ManagerEvent,
@@ -44,6 +46,7 @@ import type {
   VerifiedUpstreamRelease,
   PreflightResult,
   RuntimeStatus,
+  WebSurfaceUiState,
 } from "./types";
 import { readSetupCompletionWithRetry } from "./setup-completion-refresh";
 import "./styles.css";
@@ -82,6 +85,15 @@ let setupBusy = false;
 let setupCompletionRefreshRunning = false;
 let conversationDiagnosis: ConversationFailureDiagnosis | null = null;
 let conversationBusy = false;
+let webSurface: WebSurfaceUiState = {
+  surface: "service-view",
+  state: "idle",
+  failureCode: null,
+  recoveryAttempt: 0,
+  canRecover: false,
+  updatedAt: new Date(0).toISOString(),
+};
+let webSurfaceRecoveryBusy = false;
 
 function applyBootstrapSnapshot(next: BootstrapData): void {
   bootstrap = next;
@@ -93,7 +105,8 @@ function applyBootstrapSnapshot(next: BootstrapData): void {
   accountHealth = next.accountHealth;
   setupJournal = next.setupJournal;
   conversationDiagnosis = next.conversationDiagnosis;
-  serviceVisible = next.serviceVisible;
+  webSurface = next.webSurface;
+  serviceVisible = next.serviceVisible && next.webSurface.state === "ready";
 }
 
 interface RecoveryIssue {
@@ -131,6 +144,7 @@ function installIcons(): void {
       Download,
       ExternalLink,
       FileText,
+      FolderOpen,
       Gauge,
       Globe2,
       HardDrive,
@@ -290,6 +304,43 @@ function renderRecoveryCard(): string {
   `;
 }
 
+function webSurfaceNeedsRecovery(): boolean {
+  return ["recovering", "blank", "failed"].includes(webSurface.state);
+}
+
+function renderWebSurfaceRecoveryCard(): string {
+  if (!webSurfaceNeedsRecovery()) return "";
+  const recovering = webSurface.state === "recovering" || webSurfaceRecoveryBusy;
+  const title = recovering
+    ? "正在安全恢复 Sub2API 页面"
+    : webSurface.state === "blank"
+      ? "Sub2API 网页没有显示内容"
+      : "Sub2API 网页加载失败";
+  const reason = recovering
+    ? "客户端正在刷新网页缓存并重建显示区域，完成前请保持客户端打开。"
+    : webSurface.state === "blank"
+      ? "服务可能仍在正常运行，但网页前端没有成功渲染。可以先恢复页面，不需要重启运行环境。"
+      : "网页显示区域未能完成加载。客户端壳仍可用于恢复、自检和导出维修证据。";
+  const attempt = webSurface.recoveryAttempt > 0 ? ` 已执行 ${webSurface.recoveryAttempt} 次恢复尝试。` : "";
+  const canRecover = webSurface.canRecover && !recovering;
+  return `
+    <section class="web-surface-recovery-card" aria-live="assertive" aria-atomic="true">
+      <span class="web-surface-recovery-icon">${icon(recovering ? "loader-circle" : "circle-alert", 20)}</span>
+      <div class="web-surface-recovery-copy">
+        <strong>${escapeHtml(title)}</strong>
+        <span>${escapeHtml(reason + attempt)}</span>
+        <small>恢复只处理客户端网页显示并保留登录，不会改动数据库、账号、WSL、Docker 或容器。</small>
+      </div>
+      <div class="web-surface-recovery-actions">
+        <button class="button primary small" type="button" data-web-surface-action="recover" ${canRecover ? "" : "disabled"}>${icon(recovering ? "loader-circle" : "refresh-cw")}一键恢复页面（保留登录）</button>
+        <button class="button secondary small" type="button" data-web-surface-action="selfcheck">${icon("shield-check")}只读自检</button>
+        <button class="button secondary small" type="button" data-web-surface-action="report">${icon("clipboard-list")}导出 AI 维修包</button>
+        <button class="button secondary small" type="button" data-web-surface-action="directory">${icon("folder-open")}打开维修包目录</button>
+      </div>
+    </section>
+  `;
+}
+
 function renderRequestQualityCard(): string {
   const score = requestQuality.healthScore === null ? "不可用" : `${requestQuality.healthScore.toFixed(0)}`;
   const sla = requestQuality.slaPercent === null ? "不可用" : `${requestQuality.slaPercent.toFixed(2)}%`;
@@ -389,6 +440,7 @@ function renderFirstRun(): string {
         : bootstrap.settingsIntegrityState === "generations-unavailable"
           ? `<div class="inline-warning">主设置和安全备份都无法验证。客户端已锁定安装、接管和部署操作；请先运行只读检测并导出 AI 维修包。</div>`
           : ""}
+      <div class="web-surface-recovery-host">${renderWebSurfaceRecoveryCard()}</div>
       <div class="recovery-host">${renderRecoveryCard()}</div>
       <div class="setup-progress-track" aria-label="配置进度"><span style="width:${progressPercent}%"></span></div>
       <div class="setup-state" aria-live="polite">
@@ -417,6 +469,7 @@ function renderStartup(): string {
     <img class="startup-logo" src="./logo.svg" alt="Sub2API" />
     <h1 id="startup-title">${escapeHtml(status.message)}</h1>
     <div class="startup-progress" id="startup-progress">${renderProgress()}</div>
+    <div class="web-surface-recovery-host">${renderWebSurfaceRecoveryCard()}</div>
     <div class="recovery-host">${renderRecoveryCard()}</div>
     <div class="credential-host">${renderCredentialNotice()}</div>
     <div class="startup-actions">
@@ -662,6 +715,7 @@ function renderStatusPanel(): string {
       <div><strong>${escapeHtml(status.message)}</strong><span>${escapeHtml(status.lockedReference || status.image || "镜像尚未锁定")}</span></div>
       <button class="button secondary small" data-action="status">${icon("refresh-cw")}重新检查</button>
     </section>
+    <div class="web-surface-recovery-host">${renderWebSurfaceRecoveryCard()}</div>
     <div class="recovery-host">${renderRecoveryCard()}</div>
     ${renderConversationCard()}
     ${renderRequestQualityCard()}
@@ -823,7 +877,7 @@ function bindShellEvents(): void {
   document.querySelector("#selfcheck-button")?.addEventListener("click", () => void openOverlay("selfcheck"));
   document.querySelector("#update-button")?.addEventListener("click", () => void openOverlay("update"));
   document.querySelector("#settings-button")?.addEventListener("click", () => void openOverlay("settings"));
-  document.querySelector("#reload-button")?.addEventListener("click", () => void bridge.reloadService());
+  document.querySelector("#reload-button")?.addEventListener("click", () => void reloadServiceUi());
   document.querySelector("#start-button")?.addEventListener("click", () => void actionWithConfirmation("ensure"));
   document.querySelector("#provision-button")?.addEventListener("click", () => void actionWithConfirmation("provision"));
   document.querySelector("#wsl-help")?.addEventListener("click", () => void bridge.openWslHelp());
@@ -857,6 +911,7 @@ function bindActiveTabEvents(): void {
   document.querySelector("#preflight-refresh")?.addEventListener("click", () => void runPreflight(false));
   bindEnvironmentActionEvents();
   bindRecoveryEvents();
+  bindWebSurfaceRecoveryEvents();
   const settingsForm = document.querySelector<HTMLFormElement>("#settings-form");
   const firstRunForm = document.querySelector<HTMLFormElement>("#first-run-form");
   settingsForm?.addEventListener("submit", (event) => void saveSettings(event));
@@ -866,6 +921,17 @@ function bindActiveTabEvents(): void {
   document.querySelector<HTMLSelectElement>("#network-mode")?.addEventListener("change", syncNetworkFields);
   if (activeTab === "settings") void populateDistros();
   syncNetworkFields();
+}
+
+function bindWebSurfaceRecoveryEvents(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-web-surface-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (button.dataset.webSurfaceAction === "recover") void recoverServicePageUi();
+      else if (button.dataset.webSurfaceAction === "selfcheck") void recheckEvidence();
+      else if (button.dataset.webSurfaceAction === "report") void exportDiagnosticReport("web-surface");
+      else if (button.dataset.webSurfaceAction === "directory") void openDiagnosticDirectory();
+    });
+  });
 }
 
 function bindEnvironmentActionEvents(): void {
@@ -1135,12 +1201,15 @@ function updateUi(): void {
 function refreshRecoveryHosts(): void {
   document.querySelectorAll<HTMLElement>(".recovery-host").forEach((host) => { host.innerHTML = renderRecoveryCard(); });
   document.querySelectorAll<HTMLElement>(".credential-host").forEach((host) => { host.innerHTML = renderCredentialNotice(); });
+  document.querySelectorAll<HTMLElement>(".web-surface-recovery-host").forEach((host) => { host.innerHTML = renderWebSurfaceRecoveryCard(); });
   bindRecoveryEvents();
+  bindWebSurfaceRecoveryEvents();
   installIcons();
 }
 
 function syncVisibility(): void {
-  document.querySelector("#startup-view")?.classList.toggle("hidden", overlayVisible || serviceVisible);
+  const showService = serviceVisible && !webSurfaceNeedsRecovery();
+  document.querySelector("#startup-view")?.classList.toggle("hidden", overlayVisible || showService);
   document.querySelector("#control-view")?.classList.toggle("hidden", !overlayVisible);
 }
 
@@ -1271,7 +1340,7 @@ function confirmAction(title: string, body: string): Promise<boolean> {
   });
 }
 
-async function exportDiagnosticReport(scope: "latest" | "conversation" = "latest"): Promise<void> {
+async function exportDiagnosticReport(scope: DiagnosticReportScope = "latest"): Promise<void> {
   if (busy) return;
   busy = true;
   setButtonsDisabled(true);
@@ -1307,6 +1376,54 @@ async function recheckRequestQuality(): Promise<void> {
     toast(errorMessage(error), "error");
   }
   updateUi();
+}
+
+function markWebSurfaceFailure(failureCode: string): void {
+  webSurface = {
+    surface: "service-view",
+    state: "failed",
+    failureCode,
+    recoveryAttempt: webSurface.recoveryAttempt,
+    canRecover: true,
+    updatedAt: new Date().toISOString(),
+  };
+  serviceVisible = false;
+}
+
+async function reloadServiceUi(): Promise<void> {
+  try {
+    await bridge.reloadService();
+  } catch {
+    markWebSurfaceFailure("desktop.webview-reload-failed");
+    updateUi();
+    toast("Sub2API 网页刷新失败，已保留本地恢复入口。", "error");
+  }
+}
+
+async function recoverServicePageUi(): Promise<void> {
+  if (webSurfaceRecoveryBusy || !webSurface.canRecover) return;
+  webSurfaceRecoveryBusy = true;
+  serviceVisible = false;
+  webSurface = {
+    ...webSurface,
+    state: "recovering",
+    canRecover: false,
+    updatedAt: new Date().toISOString(),
+  };
+  updateUi();
+  try {
+    const result = await bridge.recoverServicePage();
+    webSurface = result.state;
+    if (result.recovered) {
+      toast("Sub2API 页面已恢复，登录状态已保留。", "success");
+    }
+  } catch {
+    markWebSurfaceFailure("desktop.webview-recovery-failed");
+    toast("页面恢复没有完成，可以先运行只读自检并导出 AI 维修包。", "error");
+  } finally {
+    webSurfaceRecoveryBusy = false;
+    updateUi();
+  }
 }
 
 async function recheckEvidence(): Promise<void> {
@@ -1549,8 +1666,13 @@ async function init(): Promise<void> {
     updateUi();
   });
   bridge.onViewState((visible) => {
-    serviceVisible = visible;
+    serviceVisible = visible && webSurface.state === "ready";
     syncVisibility();
+  });
+  bridge.onWebSurfaceState((next) => {
+    webSurface = next;
+    if (next.state !== "ready") serviceVisible = false;
+    updateUi();
   });
   bridge.onRequestQuality((next) => {
     requestQuality = next;
@@ -1584,6 +1706,8 @@ async function init(): Promise<void> {
     }
     updateUi();
   });
+  app.dataset.sub2apiDesktopSurface = "ready";
+  await bridge.rendererReady();
   if (settings.autoCheckUpdates && !bootstrap.firstRun) {
     void checkOfficialRelease(true);
   }
@@ -1594,6 +1718,32 @@ async function init(): Promise<void> {
 }
 
 void init().catch((error) => {
-  app.innerHTML = `<div class="fatal-error">${icon("circle-alert", 22)}<strong>客户端启动失败</strong><span>${escapeHtml(errorMessage(error))}</span></div>`;
+  app.dataset.sub2apiDesktopSurface = "fatal";
+  app.innerHTML = `<div class="fatal-error">${icon("circle-alert", 22)}<strong>客户端启动失败</strong><span>${escapeHtml(errorMessage(error))}</span><div class="fatal-actions"><button type="button" data-fatal-action="reload">重新加载界面</button><button type="button" data-fatal-action="report">导出 AI 维修包</button><button type="button" data-fatal-action="directory">打开报告目录</button></div><small id="fatal-action-status" aria-live="polite"></small></div>`;
   installIcons();
+  const status = document.querySelector<HTMLElement>("#fatal-action-status");
+  document.querySelectorAll<HTMLButtonElement>("[data-fatal-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const action = button.dataset.fatalAction;
+      if (action === "reload") {
+        window.location.reload();
+        return;
+      }
+      const operation = action === "report"
+        ? bridge?.exportDiagnosticReport("web-surface")
+        : bridge?.openDiagnosticDirectory();
+      if (!operation) {
+        if (status) status.textContent = "维修入口暂时不可用，请重新打开客户端。";
+        return;
+      }
+      void operation.then(() => {
+        if (status) status.textContent = action === "report" ? "维修包已导出。" : "已打开报告目录。";
+      }).catch(() => {
+        if (status) status.textContent = "操作未完成，可以再次尝试。";
+      });
+    });
+  });
+  if (bridge && typeof bridge.rendererReady === "function") {
+    void bridge.rendererReady("fatal").catch(() => undefined);
+  }
 });
