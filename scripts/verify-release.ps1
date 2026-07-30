@@ -225,6 +225,8 @@ foreach ($phrase in @(
   "Conversation diagnosis",
   "AI support bundle v4",
   "Build provenance",
+  "30-second uninterrupted frontend warm-up",
+  "does not clear HTTP cache, CacheStorage, or Service Worker data",
   "Desktop self-update: disabled"
 )) {
   if (-not $releaseNotes.Contains($phrase)) {

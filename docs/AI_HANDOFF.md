@@ -61,6 +61,30 @@ contains the page URL, query string, DOM text, HTML, console messages, account
 details, Token, Cookie, login storage, screenshot, local user path, or container
 logs. Do not ask the user to supply those excluded values.
 
+For a service-view incident, the optional `webSurface.frontend` object contains
+only fixed booleans, enums, and count buckets. `viewportUsable=false` permits a
+populated `#app` to prove only that an offscreen warm-up mounted; once the view
+has a usable viewport, normal visible-element evidence is still required. If the local service is healthy,
+the document is complete, `appRootPresent=true`, a module-script bucket is
+non-zero, the app-root element bucket remains zero, and no renderer/resource
+failure is present, use the normalized fault code:
+
+- `sub2api.frontend.bootstrap-empty` when the Vue application mount marker was
+  not observed.
+- `sub2api.frontend.router-empty` when Vue mounted but the current route still
+  produced no elements.
+
+These codes identify the official frontend/bootstrap or embedding layer, not an
+account, database, WSL, Docker, Compose, container, or provider failure. The
+fixed page recovery order is an in-memory SPA route nudge, one cache-bypassing
+reload, then web-view recreation. A document reload or recreated view receives
+the full frontend warm-up window; automatic recovery does not clear persistent
+web storage or caches.
+
+The v4 JSON Schema still accepts `recoveryStage=clear-web-cache` only so a new AI
+can read legacy 0.6.1/0.6.2 bundles. Version 0.6.3 does not emit or execute that
+stage; do not recommend deleting caches merely because the legacy enum exists.
+
 If `desktop.service-view.resource-policy-blocked` is reported, compare the exact
 verified client source with the exact official Sub2API frontend revision. The
 desktop gate requires a local main-document response with an explicit enforced

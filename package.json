@@ -1,6 +1,6 @@
 {
   "name": "sub2api-desktop",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "Lightweight unofficial Windows desktop manager for Sub2API in WSL",
   "author": "ZQY",
@@ -16,7 +16,7 @@
     "build": "tsc -p tsconfig.main.json && vite build",
     "test": "pnpm build && pnpm test:unit",
     "test:unit": "node --test tests/*.test.mjs",
-    "test:integration:safe": "pnpm build && node tests/first-run.integration.mjs",
+    "test:integration:safe": "pnpm build && node tests/first-run.integration.mjs && node tests/frontend-mount.integration.mjs",
     "test:packaged:safe": "node tests/packaged-safe.integration.mjs",
     "test:integration:wsl": "pnpm build && node tests/wsl-keepalive.integration.mjs && node tests/packaged-runtime.integration.mjs",
     "test:ci": "pnpm test && pnpm test:integration:safe",

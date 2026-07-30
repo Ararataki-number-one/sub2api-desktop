@@ -317,7 +317,7 @@ function renderWebSurfaceRecoveryCard(): string {
       ? "Sub2API 网页没有显示内容"
       : "Sub2API 网页加载失败";
   const reason = recovering
-    ? "客户端正在刷新网页缓存并重建显示区域，完成前请保持客户端打开。"
+    ? "客户端正在按安全顺序唤醒网页前端、刷新并重建显示区域，完成前请保持客户端打开。"
     : webSurface.state === "blank"
       ? "服务可能仍在正常运行，但网页前端没有成功渲染。可以先恢复页面，不需要重启运行环境。"
       : "网页显示区域未能完成加载。客户端壳仍可用于恢复、自检和导出维修证据。";

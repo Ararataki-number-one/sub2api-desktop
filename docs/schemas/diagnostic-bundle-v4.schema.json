@@ -327,6 +327,32 @@
         "bodyPresent": { "$ref": "#/$defs/nullableBoolean" },
         "elementCountBucket": { "enum": ["unknown", "0", "1-4", "5+"] },
         "firstContentfulPaintObserved": { "$ref": "#/$defs/nullableBoolean" },
+        "frontend": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "visibilityState",
+            "viewportUsable",
+            "appRootPresent",
+            "frameworkMountObserved",
+            "appRootNodeCountBucket",
+            "appRootElementCountBucket",
+            "moduleScriptCountBucket",
+            "sameOriginModuleScriptCountBucket"
+          ],
+          "properties": {
+            "schemaVersion": { "const": 1 },
+            "visibilityState": { "enum": ["unknown", "visible", "hidden", "prerender"] },
+            "viewportUsable": { "$ref": "#/$defs/nullableBoolean" },
+            "appRootPresent": { "$ref": "#/$defs/nullableBoolean" },
+            "frameworkMountObserved": { "$ref": "#/$defs/nullableBoolean" },
+            "appRootNodeCountBucket": { "enum": ["unknown", "0", "1-4", "5+"] },
+            "appRootElementCountBucket": { "enum": ["unknown", "0", "1-4", "5+"] },
+            "moduleScriptCountBucket": { "enum": ["unknown", "0", "1-4", "5+"] },
+            "sameOriginModuleScriptCountBucket": { "enum": ["unknown", "0", "1-4", "5+"] }
+          }
+        },
         "blockedResourceCounts": {
           "type": "object",
           "additionalProperties": false,
@@ -339,7 +365,10 @@
             "other": { "type": "integer", "minimum": 0, "maximum": 1000 }
           }
         },
-        "recoveryStage": { "enum": ["none", "reload-ignoring-cache", "clear-web-cache", "recreate-service-view", "reload-shell", "recreate-shell", "exhausted"] },
+        "recoveryStage": {
+          "description": "clear-web-cache is accepted only for legacy 0.6.1/0.6.2 v4 bundles; 0.6.3 and later do not emit or execute that stage.",
+          "enum": ["none", "spa-route-nudge", "reload-ignoring-cache", "clear-web-cache", "recreate-service-view", "reload-shell", "recreate-shell", "exhausted"]
+        },
         "recoveryResult": { "enum": ["none", "pending", "succeeded", "failed", "exhausted"] }
       }
     },

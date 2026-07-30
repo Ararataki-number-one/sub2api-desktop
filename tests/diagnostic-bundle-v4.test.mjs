@@ -108,6 +108,19 @@ function unsafeInput() {
       bodyPresent: true,
       elementCountBucket: "1-4",
       firstContentfulPaintObserved: false,
+      frontend: {
+        schemaVersion: 99,
+        visibilityState: "visible",
+        viewportUsable: true,
+        appRootPresent: true,
+        frameworkMountObserved: true,
+        appRootNodeCountBucket: "1-4",
+        appRootElementCountBucket: "1-4",
+        moduleScriptCountBucket: "1-4",
+        sameOriginModuleScriptCountBucket: "1-4",
+        consoleMessage: "frontend-console-secret",
+        scriptUrl: "https://cdn.example.invalid/app.js?token=frontend-secret",
+      },
       blockedResourceCounts: {
         script: 2,
         xhr: 1,
@@ -116,7 +129,7 @@ function unsafeInput() {
         other: 3,
         blockedUrl: "https://cdn.example.invalid/app.js?token=blocked-url-query-secret",
       },
-      recoveryStage: "clear-web-cache",
+      recoveryStage: "spa-route-nudge",
       recoveryResult: "failed",
       url: "http://127.0.0.1:8080/admin/ops?token=web-url-query-secret",
       domText: "网页正文-绝不能导出",
@@ -196,8 +209,19 @@ test("snapshot is a strict metadata-only allowlist and classifies a 503 conversa
     bodyPresent: true,
     elementCountBucket: "1-4",
     firstContentfulPaintObserved: false,
+    frontend: {
+      schemaVersion: 1,
+      visibilityState: "visible",
+      viewportUsable: true,
+      appRootPresent: true,
+      frameworkMountObserved: true,
+      appRootNodeCountBucket: "1-4",
+      appRootElementCountBucket: "1-4",
+      moduleScriptCountBucket: "1-4",
+      sameOriginModuleScriptCountBucket: "1-4",
+    },
     blockedResourceCounts: { script: 2, xhr: 1, websocket: 0, subframe: 0, other: 3 },
-    recoveryStage: "clear-web-cache",
+    recoveryStage: "spa-route-nudge",
     recoveryResult: "failed",
   });
   assert.deepEqual(snapshot.allowedRepairActions, ["run-full-self-check", "export-support-bundle", "restart-docker-engine"]);
@@ -364,6 +388,10 @@ test("published v4 schema requires freshness and matches the fixed update blocki
   assert.ok(schema.properties.triggerCode.enum.includes("desktop.shell.recovery-exhausted"));
   assert.ok(schema.properties.triggerCode.enum.includes("desktop.service-view.blank-after-ready"));
   assert.equal(schema.$defs.webSurface.additionalProperties, false);
+  assert.ok(schema.$defs.webSurface.properties.frontend.required.includes("viewportUsable"));
+  assert.ok(schema.$defs.webSurface.properties.recoveryStage.enum.includes("clear-web-cache"));
+  assert.match(schema.$defs.webSurface.properties.recoveryStage.description, /legacy 0\.6\.1\/0\.6\.2/);
+  assert.ok(schema.$defs.webSurface.properties.recoveryStage.enum.includes("spa-route-nudge"));
   assert.deepEqual(schema.$defs.webSurface.required, [
     "schemaVersion",
     "surface",
@@ -414,6 +442,16 @@ test("the codebook and AI handoff keep blank-page repair at the desktop display 
     assert.equal(entry.layer, "desktop");
     assert.match(entry.userMessageZh, /[\u3400-\u9fff]/);
   }
+  for (const code of [
+    "sub2api.frontend.bootstrap-empty",
+    "sub2api.frontend.router-empty",
+  ]) {
+    const entry = codebook.codes.find((item) => item.faultCode === code);
+    assert.ok(entry, `missing diagnostic codebook entry: ${code}`);
+    assert.equal(entry.layer, "sub2api-service");
+    assert.match(entry.userMessageZh, /[\u3400-\u9fff]/);
+    assert.match(entry.aiHint, /do not restart WSL, Docker, Compose, containers/i);
+  }
   assert.match(handoff, /surface=desktop-shell/);
   assert.match(handoff, /surface=service-view/);
   assert.match(handoff, /desktop\.shell\.blank-after-ready/);
@@ -421,6 +459,8 @@ test("the codebook and AI handoff keep blank-page repair at the desktop display 
   assert.match(handoff, /desktop\.service-view\.blank-after-ready/);
   assert.match(handoff, /Do not merge.*blank-after-load/s);
   assert.match(handoff, /official frontend problem/);
+  assert.match(handoff, /sub2api\.frontend\.bootstrap-empty/);
+  assert.match(handoff, /sub2api\.frontend\.router-empty/);
   assert.match(handoff, /do not restart WSL, Docker, Compose, or\s+containers/);
 });
 
@@ -438,7 +478,7 @@ test("bundle files are derived from snapshot and hashes are reproducible", async
   assert.match(prepared.report, /allowedRepairActions/);
   assert.match(prepared.report, /网页显示层证据/);
   assert.match(prepared.report, /service-view/);
-  assert.match(prepared.report, /clear-web-cache/);
+  assert.match(prepared.report, /spa-route-nudge/);
   assert.match(prepared.report, /不得因此重启 WSL、Docker 或容器/);
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "sub2api-support-v4-"));

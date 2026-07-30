@@ -95,6 +95,7 @@ import {
   shouldAllowServiceResource,
   type ServiceDocumentPolicy,
 } from "./service-resource-policy.js";
+import { serviceSpaRouteNudgeScript } from "./service-spa-recovery.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOLBAR_HEIGHT = 54;
@@ -104,7 +105,11 @@ const HEALTH_CHECK_INTERVAL_MS = 2 * 60_000;
 const HEALTH_FAILURE_THRESHOLD = 3;
 const API_OBSERVATION_FRESHNESS_MS = 10 * 60_000;
 const OFFICIAL_TEMPLATE_FALLBACK = UPSTREAM_COMPATIBILITY.provision.tag;
-const SERVICE_RENDER_PROBE_DELAYS_MS = [1_200, 2_500, 5_000] as const;
+// The official Sub2API page is a Vue SPA whose HTML initially contains only
+// an empty #app mount point. Give the real frontend enough uninterrupted time
+// to resolve its initial route before treating it as blank.
+const SERVICE_RENDER_PROBE_DELAYS_MS = [2_000, 3_000, 5_000, 5_000, 5_000, 10_000] as const;
+const SERVICE_RECOVERY_PROBE_DELAYS_MS = [750, 2_000, 6_000] as const;
 const SERVICE_RENDER_PROBE_TIMEOUT_MS = 2_000;
 const SERVICE_NAVIGATION_TIMEOUT_MS = 15_000;
 const SHELL_RENDERER_READY_TIMEOUT_MS = 12_000;
@@ -611,6 +616,7 @@ function recordWebSurfaceEvidence(
     bodyPresent: previous?.bodyPresent ?? null,
     elementCountBucket: previous?.elementCountBucket ?? "unknown",
     firstContentfulPaintObserved: previous?.firstContentfulPaintObserved ?? null,
+    ...(previous?.frontend ? { frontend: previous.frontend } : {}),
     blockedResourceCounts: surface === "service-view"
       ? blockedResourceCounts
       : { script: 0, xhr: 0, websocket: 0, subframe: 0, other: 0 },
@@ -823,12 +829,31 @@ function layoutServiceView(): void {
   if (!host || host.isDestroyed() || !view || ownerWebContentsDestroyed(view)) return;
   try {
     const [width, height] = host.getContentSize();
+    const display = Boolean(
+      serviceLoaded
+      && shellRendererReady
+      && !shellRecoveryPromise
+      && webSurfaceUiState.state === "ready"
+      && currentStatus.serviceReady
+      && !overlayVisible
+    );
+    // Keep a loading/recovering page attached and technically visible outside
+    // the host viewport. This prevents Chromium background throttling and
+    // visibility-gated SPA startup without covering the desktop status UI.
+    const warm = Boolean(
+      !display
+      && shellRendererReady
+      && !shellRecoveryPromise
+      && currentStatus.serviceReady
+      && ["loading", "recovering"].includes(webSurfaceUiState.state)
+    );
     view.setBounds({
-      x: 0,
+      x: display ? 0 : width + 8,
       y: TOOLBAR_HEIGHT,
       width,
       height: Math.max(0, height - TOOLBAR_HEIGHT),
     });
+    view.setVisible(display || warm);
   } catch {
     // The host or child view can be disposed between the checks and the
     // native bounds call during replacement or application shutdown.
@@ -846,15 +871,7 @@ function updateServiceVisibility(): void {
     && currentStatus.serviceReady
     && !overlayVisible,
   );
-  const view = serviceView;
-  if (view && !ownerWebContentsDestroyed(view)) {
-    try {
-      view.setVisible(visible);
-    } catch {
-      // A late recovery/quit callback must not take down the main process if
-      // Electron has already disposed the child view.
-    }
-  }
+  layoutServiceView();
   send("desktop:viewState", visible);
 }
 
@@ -1060,6 +1077,13 @@ function serviceRenderProbeScript(): string {
       }
     }
     const appRoot = document.getElementById("app");
+    const moduleScripts = Array.from(document.scripts).filter(
+      (script) => (script.getAttribute("type") || "").toLowerCase() === "module"
+    );
+    const sameOriginModuleScripts = moduleScripts.filter((script) => {
+      const source = (script.getAttribute("src") || "").trim();
+      return !source || (!source.startsWith("//") && !/^[a-z][a-z0-9+.-]*:/i.test(source));
+    });
     const desktopSurfaceState = appRoot
       && appRoot.childElementCount > 0
       && visibleRects.size > 0
@@ -1071,6 +1095,16 @@ function serviceRenderProbeScript(): string {
       bodyPresent: Boolean(document.body),
       elementCount: visibleRects.size,
       firstContentfulPaintObserved: paints.some((entry) => entry.name === "first-contentful-paint"),
+      frontend: {
+        visibilityState: document.visibilityState,
+        viewportUsable: window.innerWidth > 0 && window.innerHeight > 0,
+        appRootPresent: Boolean(appRoot),
+        frameworkMountObserved: Boolean(appRoot && appRoot.__vue_app__),
+        appRootNodeCount: appRoot ? appRoot.childNodes.length : null,
+        appRootElementCount: appRoot ? appRoot.childElementCount : null,
+        moduleScriptCount: moduleScripts.length,
+        sameOriginModuleScriptCount: sameOriginModuleScripts.length,
+      },
       desktopSurfaceState,
     };
   })()`;
@@ -1103,6 +1137,7 @@ function markServiceSurfaceHealthy(
     bodyPresent: probe.bodyPresent,
     elementCountBucket: probe.elementCountBucket,
     firstContentfulPaintObserved: probe.firstContentfulPaintObserved,
+    ...(probe.frontend ? { frontend: probe.frontend } : {}),
     netErrorClass: "none",
     processReason: "none",
     recoveryResult: webSurfaceEvidenceBySurface.get("service-view")?.recoveryResult === "pending"
@@ -1116,9 +1151,10 @@ async function validateServiceSurface(
   view: WebContentsView,
   navigationGeneration: number,
   expectedProbeGeneration: number | null = null,
+  delays: readonly number[] = SERVICE_RENDER_PROBE_DELAYS_MS,
 ): Promise<"healthy" | "blank" | "unavailable" | "stale"> {
   let blankObservations = 0;
-  for (const waitMs of SERVICE_RENDER_PROBE_DELAYS_MS) {
+  for (const waitMs of delays) {
     await delay(waitMs);
     if (
       view !== serviceView
@@ -1141,6 +1177,7 @@ async function validateServiceSurface(
       bodyPresent: probe.bodyPresent,
       elementCountBucket: probe.elementCountBucket,
       firstContentfulPaintObserved: probe.firstContentfulPaintObserved,
+      ...(probe.frontend ? { frontend: probe.frontend } : {}),
     });
     if (probe.state === "healthy") {
       markServiceSurfaceHealthy(probe);
@@ -1148,7 +1185,7 @@ async function validateServiceSurface(
     }
     if (probe.state === "suspected-blank") blankObservations += 1;
   }
-  if (blankObservations === SERVICE_RENDER_PROBE_DELAYS_MS.length) return "blank";
+  if (blankObservations === delays.length) return "blank";
   return "unavailable";
 }
 
@@ -1453,6 +1490,20 @@ function waitForServiceNavigation(
   }));
 }
 
+async function nudgeServiceSpaRouter(view: WebContentsView): Promise<boolean> {
+  if (quitCleanupStarted || ownerWebContentsDestroyed(view)) return false;
+  try {
+    const timeout = Symbol("service-spa-route-nudge-timeout");
+    const result = await Promise.race([
+      view.webContents.executeJavaScript(serviceSpaRouteNudgeScript(), false),
+      delay(3_000).then(() => timeout),
+    ]);
+    return result === true;
+  } catch {
+    return false;
+  }
+}
+
 async function performServiceRecoveryStage(
   stage: WebSurfaceRecoveryStage,
   expectedRuntimeEpoch: number,
@@ -1463,29 +1514,21 @@ async function performServiceRecoveryStage(
     const view = serviceView;
     if (!view || ownerWebContentsDestroyed(view)) return false;
     let navigated = false;
-    if (stage === "reload-ignoring-cache") {
-      navigated = await waitForServiceNavigation(view, () => view.webContents.reloadIgnoringCache());
+    let validationDelays: readonly number[] = SERVICE_RENDER_PROBE_DELAYS_MS;
+    if (stage === "spa-route-nudge") {
+      const nudged = await nudgeServiceSpaRouter(view);
       if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
-    } else if (stage === "clear-web-cache") {
-      const cacheCleared = await completesWithin((async () => {
-        await view.webContents.session.clearCache();
-        if (
-          quitCleanupStarted
-          || view !== serviceView
-          || ownerWebContentsDestroyed(view)
-          || expectedRuntimeEpoch !== serviceRuntimeEpoch
-        ) return;
-        await view.webContents.session.clearStorageData({
-          origin: localServiceOrigin(),
-          storages: ["serviceworkers", "cachestorage"],
-        });
-      })(), SERVICE_NAVIGATION_TIMEOUT_MS);
-      if (!cacheCleared) return false;
-      if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
-      navigated = await waitForServiceNavigation(
+      navigated = nudged || await waitForServiceNavigation(
         view,
         () => view.webContents.loadURL(settingsStore.get().serviceUrl),
       );
+      // A successful in-memory route nudge should settle quickly. If Vue was
+      // not mounted and the fallback had to reload the document, give that
+      // fresh frontend the full uninterrupted startup window again.
+      if (nudged) validationDelays = SERVICE_RECOVERY_PROBE_DELAYS_MS;
+      if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+    } else if (stage === "reload-ignoring-cache") {
+      navigated = await waitForServiceNavigation(view, () => view.webContents.reloadIgnoringCache());
       if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
     } else if (stage === "recreate-service-view") {
       if (quitCleanupStarted) return false;
@@ -1509,7 +1552,12 @@ async function performServiceRecoveryStage(
     ) return false;
     const activeView = serviceView;
     if (!navigated || !activeView || ownerWebContentsDestroyed(activeView)) return false;
-    const validation = await validateServiceSurface(activeView, serviceNavigationGeneration);
+    const validation = await validateServiceSurface(
+      activeView,
+      serviceNavigationGeneration,
+      null,
+      validationDelays,
+    );
     if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
     const healthy = expectedRuntimeEpoch === serviceRuntimeEpoch
       && currentStatus.serviceReady
@@ -3162,6 +3210,10 @@ function supportBundleInput(
     || triggerCode === "setup.journal-corrupt"
     || triggerCode === "setup.runtime-error"
     || triggerCode === "settings.startup-failed";
+  const webSurfaceTriggered = triggerCode.startsWith("desktop.service-view.")
+    || triggerCode.startsWith("desktop.shell.")
+    || triggerCode === "desktop.webview-load-failed"
+    || triggerCode === "desktop.gpu-process-gone";
   const setupFailure = setupTriggered
     ? lastSetupDiagnosticFailure ?? (nativeSetupJournal?.lastFailure
       ? resolveSetupFailure(nativeSetupJournal.lastFailure.code, {
@@ -3181,13 +3233,13 @@ function supportBundleInput(
     ? lastRuntimeSelfCheckEvidence
     : null;
   const setupRuntimeUpdatedAt = Date.parse(currentStatus.updatedAt);
-  const setupRuntime = setupTriggered
+  const capturedRuntime = (setupTriggered || webSurfaceTriggered)
     && Number.isFinite(setupRuntimeUpdatedAt)
     && now >= setupRuntimeUpdatedAt
     && now - setupRuntimeUpdatedAt <= API_OBSERVATION_FRESHNESS_MS
     ? { status: currentStatus, networkMode: settingsStore.get().networkMode }
     : null;
-  const runtimeEvidence = selfCheckRuntime ?? setupRuntime;
+  const runtimeEvidence = selfCheckRuntime ?? capturedRuntime;
   const selfCheckWindows = evidenceSelfCheckId && lastWindowsPrerequisiteSelfCheckId === evidenceSelfCheckId
     ? lastWindowsPrerequisiteInventory
     : null;
@@ -3201,8 +3253,8 @@ function supportBundleInput(
   const windowsEvidence = selfCheckWindows ?? setupWindows;
   const runtimeObservedAt = selfCheckRuntime
     ? evidenceSelfCheck?.finishedAt ?? selfCheckRuntime.status.updatedAt
-    : setupRuntime
-      ? setupRuntime.status.updatedAt
+    : capturedRuntime
+      ? capturedRuntime.status.updatedAt
       : selfCheckPreflight
         ? evidenceSelfCheck?.finishedAt ?? null
         : selfCheckWindows || setupWindows
@@ -3213,6 +3265,21 @@ function supportBundleInput(
     : null;
   const useSelfCheckFault = triggerCode === "self-check.degraded"
     || triggerCode === "diagnostic.manual-export";
+  const webSurfaceEvidence = supportWebSurfaceEvidence(triggerCode);
+  const frontendEvidence = webSurfaceEvidence?.frontend;
+  const frontendEmpty = Boolean(
+    webSurfaceTriggered
+    && webSurfaceEvidence?.surface === "service-view"
+    && webSurfaceEvidence.state === "suspected-blank"
+    && webSurfaceEvidence.readyState === "complete"
+    && webSurfaceEvidence.netErrorClass === "none"
+    && webSurfaceEvidence.processReason === "none"
+    && webSurfaceEvidence.elementCountBucket === "0"
+    && webSurfaceEvidence.blockedResourceCounts.script === 0
+    && frontendEvidence?.appRootPresent === true
+    && frontendEvidence.moduleScriptCountBucket !== "0"
+    && frontendEvidence.moduleScriptCountBucket !== "unknown"
+  );
   const fault = reportConversationDiagnosis ? {
     faultLayer: reportConversationDiagnosis.faultLayer || reportConversationDiagnosis.primaryLayer,
     code: reportConversationDiagnosis.faultCode || reportConversationDiagnosis.code,
@@ -3224,6 +3291,12 @@ function supportBundleInput(
   } : setupFailure ? {
     faultLayer: setupFailure.layer,
     code: setupFailure.code,
+    confidence: "high",
+  } : frontendEmpty ? {
+    faultLayer: "sub2api-service",
+    code: frontendEvidence?.frameworkMountObserved
+      ? "sub2api.frontend.router-empty"
+      : "sub2api.frontend.bootstrap-empty",
     confidence: "high",
   } : {
     faultLayer: trigger.layer,
@@ -3253,7 +3326,9 @@ function supportBundleInput(
     "run-full-self-check",
     ...(fault.faultLayer === "wsl" || fault.faultLayer === "windows-wsl" ? ["repair-wsl"] : []),
     ...(fault.faultLayer === "docker" || fault.faultLayer === "docker-compose" || fault.faultLayer === "containers" ? ["restart-docker-engine"] : []),
-    ...(fault.faultLayer === "service-http" || fault.faultLayer === "sub2api-service" ? ["restart-sub2api"] : []),
+    ...(!frontendEmpty && (fault.faultLayer === "service-http" || fault.faultLayer === "sub2api-service")
+      ? ["restart-sub2api"]
+      : []),
     ...(fault.faultLayer === "proxy-local" || fault.faultLayer === "proxy-egress" || fault.faultLayer === "proxy-network" ? ["retest-proxy"] : []),
     ...(fault.faultLayer === "auth-ops" || fault.faultLayer === "authentication" ? ["sign-in-admin"] : []),
     ...(fault.faultLayer === "account-pool" ? ["review-account-pool"] : []),
@@ -3264,8 +3339,10 @@ function supportBundleInput(
     generatedAt: new Date().toISOString(),
     triggerCode: trigger.code,
     triggerLayer: trigger.layer,
-    incidentKind: reportConversationDiagnosis?.incidentKind || (setupFailure ? "setup-failure" : trigger.code),
-    reasonCode: setupFailure?.code || trigger.code,
+    incidentKind: reportConversationDiagnosis?.incidentKind
+      || (setupFailure ? "setup-failure" : frontendEmpty ? "sub2api-frontend-render" : trigger.code),
+    reasonCode: setupFailure?.code
+      || (frontendEmpty ? String(fault.code) : trigger.code),
     fault,
     diagnosis: reportConversationDiagnosis,
     selfCheck: evidenceSelfCheck,
@@ -3298,7 +3375,7 @@ function supportBundleInput(
     } : null,
     accountHealth: evidenceAccountHealth,
     incident: evidenceIncident,
-    webSurface: supportWebSurfaceEvidence(triggerCode),
+    webSurface: webSurfaceEvidence,
     verifiedUpdateCandidate: verifiedRelease ? {
       tag: verifiedRelease.tag,
       commit: verifiedRelease.commit,
@@ -3911,6 +3988,7 @@ async function createServiceViewForWindow(host: BrowserWindow): Promise<WebConte
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
   try {

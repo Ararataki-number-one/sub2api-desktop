@@ -529,6 +529,7 @@ test("visible-element probes require viewport intersection and count an SVG tree
   const increment = probe.indexOf("visibleRects.add(rectKey)");
   assert.ok(svgFilter >= 0 && increment > svgFilter, "SVG descendants must be filtered before counting");
   assert.match(probe, /appRoot\.childElementCount\s*>\s*0/);
+  assert.match(probe, /viewportUsable:\s*window\.innerWidth\s*>\s*0\s*&&\s*window\.innerHeight\s*>\s*0/);
   assert.match(probe, /desktopSurfaceState/);
 });
 
@@ -540,22 +541,25 @@ test("service recovery is staged, preserves authentication storage, and never mu
   const recoveryPath = [perform, recover, recreate, createView].join("\n");
 
   for (const stage of [
+    "spa-route-nudge",
     "reload-ignoring-cache",
-    "clear-web-cache",
     "recreate-service-view",
   ]) {
     assert.ok(recoveryPath.includes(`"${stage}"`), `${stage} is not connected to the main process`);
   }
+  assert.match(perform, /nudgeServiceSpaRouter\(view\)/);
+  assert.match(mainSource, /executeJavaScript\(serviceSpaRouteNudgeScript\(\), false\)/);
+  assert.match(perform, /webContents\.loadURL\(settingsStore\.get\(\)\.serviceUrl\)/);
+  assert.doesNotMatch(perform, /webContents\.reload\(\)/);
   assert.match(perform, /webContents\.reloadIgnoringCache\(\)/);
-  assert.match(perform, /webContents\.session\.clearCache\(\)/);
-
-  const storageList = /clearStorageData\(\s*\{[\s\S]*?storages:\s*\[([^\]]+)\]/.exec(perform);
-  assert.ok(storageList, "targeted service storage cleanup is missing");
-  const storages = [...storageList[1].matchAll(/"([^"]+)"/g)]
-    .map((match) => match[1])
-    .sort();
-  assert.deepEqual(storages, ["cachestorage", "serviceworkers"]);
-  assert.match(perform, /origin:\s*localServiceOrigin\(\)/);
+  assert.match(perform, /let validationDelays:[^=]+=\s*SERVICE_RENDER_PROBE_DELAYS_MS/);
+  assert.match(perform, /if \(nudged\) validationDelays = SERVICE_RECOVERY_PROBE_DELAYS_MS/);
+  assert.match(perform, /validateServiceSurface\([\s\S]*?validationDelays/);
+  assert.doesNotMatch(
+    perform,
+    /clearCache\(|clearStorageData\(/,
+    "automatic blank-page recovery must not erase a working SPA cache or service worker",
+  );
 
   assert.doesNotMatch(
     recoveryPath,
@@ -567,6 +571,23 @@ test("service recovery is staged, preserves authentication storage, and never mu
     /\b(?:cookies?|localStorage|indexedDB|clearAuthCache)\b/i,
     "page recovery must preserve login and application data",
   );
+});
+
+test("service SPA receives a thirty-second uninterrupted warm-up without covering the shell", () => {
+  const createView = topLevelFunctionSource("createServiceViewForWindow");
+  const layout = topLevelFunctionSource("layoutServiceView");
+  const delays = /const SERVICE_RENDER_PROBE_DELAYS_MS = \[([^\]]+)\]/.exec(mainSource);
+  assert.ok(delays, "production service probe delays are missing");
+  const milliseconds = [...delays[1].matchAll(/(\d[\d_]*)/g)]
+    .map((match) => Number(match[1].replaceAll("_", "")));
+  assert.ok(milliseconds.length >= 4, "slow SPA warm-up needs repeated observations");
+  assert.ok(milliseconds.reduce((sum, value) => sum + value, 0) >= 30_000);
+  assert.ok(Math.max(...milliseconds) <= 10_000, "a mounted SPA must be noticed promptly");
+
+  assert.match(createView, /backgroundThrottling:\s*false/);
+  assert.match(layout, /\["loading",\s*"recovering"\]\.includes\(webSurfaceUiState\.state\)/);
+  assert.match(layout, /x:\s*display\s*\?\s*0\s*:\s*width\s*\+\s*8/);
+  assert.match(layout, /view\.setVisible\(display \|\| warm\)/);
 });
 
 test("service-view recreation keeps the previous view until the candidate exists and can restore it", () => {
@@ -802,5 +823,16 @@ test("bootstrap and repair bundles carry metadata-only web-surface evidence", ()
 
   assert.match(ipc, /ipcMain\.handle\(\s*"desktop:bootstrap"[\s\S]*?webSurface:\s*webSurfaceUiState/);
   assert.match(ipc, /ipcMain\.handle\(\s*"desktop:recoverServicePage"/);
-  assert.match(bundle, /webSurface:\s*supportWebSurfaceEvidence\(triggerCode\)/);
+  assert.match(bundle, /const webSurfaceEvidence = supportWebSurfaceEvidence\(triggerCode\)/);
+  assert.match(bundle, /webSurface:\s*webSurfaceEvidence/);
+  assert.match(bundle, /const webSurfaceTriggered = triggerCode\.startsWith\("desktop\.service-view\."\)/);
+  assert.match(bundle, /const capturedRuntime = \(setupTriggered \|\| webSurfaceTriggered\)/);
+  assert.match(bundle, /const runtimeEvidence = selfCheckRuntime \?\? capturedRuntime/);
+  assert.match(bundle, /faultLayer:\s*"sub2api-service"/);
+  assert.match(bundle, /"sub2api\.frontend\.router-empty"/);
+  assert.match(bundle, /"sub2api\.frontend\.bootstrap-empty"/);
+  assert.match(
+    bundle,
+    /!frontendEmpty\s*&&\s*\(fault\.faultLayer === "service-http" \|\| fault\.faultLayer === "sub2api-service"\)/,
+  );
 });

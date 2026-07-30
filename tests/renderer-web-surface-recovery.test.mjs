@@ -46,6 +46,8 @@ assert.match(source, /data-fatal-action="reload"/);
 assert.match(source, /exportDiagnosticReport\("web-surface"\)/);
 assert.match(source, /openDiagnosticDirectory\(\)/);
   assert.match(source, /Sub2API 网页没有显示内容/);
+  assert.match(source, /按安全顺序唤醒网页前端、刷新并重建显示区域/);
+  assert.doesNotMatch(source, /刷新网页缓存并重建显示区域/);
   assert.match(source, /一键恢复页面（保留登录）/);
   assert.match(source, /只读自检/);
   assert.match(source, /导出 AI 维修包/);

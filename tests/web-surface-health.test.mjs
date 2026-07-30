@@ -77,6 +77,104 @@ test("render probe normalization rejects invented DOM metadata", () => {
   assert.equal(classifyRenderProbe(null).state, "pending");
 });
 
+test("frontend bootstrap evidence is metadata-only and distinguishes an empty mounted SPA", () => {
+  const probe = classifyRenderProbe({
+    readyState: "complete",
+    bodyPresent: true,
+    elementCount: 0,
+    firstContentfulPaintObserved: false,
+    frontend: {
+      visibilityState: "visible",
+      viewportUsable: true,
+      appRootPresent: true,
+      frameworkMountObserved: true,
+      appRootNodeCount: 1,
+      appRootElementCount: 0,
+      moduleScriptCount: 1,
+      sameOriginModuleScriptCount: 1,
+      html: "<div>secret</div>",
+      url: "http://127.0.0.1:8080/admin/ops?token=secret",
+    },
+  });
+
+  assert.equal(probe.state, "suspected-blank");
+  assert.deepEqual(probe.frontend, {
+    schemaVersion: 1,
+    visibilityState: "visible",
+    viewportUsable: true,
+    appRootPresent: true,
+    frameworkMountObserved: true,
+    appRootNodeCountBucket: "1-4",
+    appRootElementCountBucket: "0",
+    moduleScriptCountBucket: "1-4",
+    sameOriginModuleScriptCountBucket: "1-4",
+  });
+
+  const safe = sanitizeWebSurfaceEvidence({
+    surface: "service-view",
+    frontend: {
+      schemaVersion: 99,
+      visibilityState: "hidden",
+      viewportUsable: false,
+      appRootPresent: true,
+      frameworkMountObserved: false,
+      appRootNodeCountBucket: "0",
+      appRootElementCountBucket: "0",
+      moduleScriptCountBucket: "5+",
+      sameOriginModuleScriptCountBucket: "1-4",
+      console: "private console output",
+      scriptUrl: "https://example.invalid/private.js?token=secret",
+    },
+  });
+  assert.deepEqual(safe.frontend, {
+    schemaVersion: 1,
+    visibilityState: "hidden",
+    viewportUsable: false,
+    appRootPresent: true,
+    frameworkMountObserved: false,
+    appRootNodeCountBucket: "0",
+    appRootElementCountBucket: "0",
+    moduleScriptCountBucket: "5+",
+    sameOriginModuleScriptCountBucket: "1-4",
+  });
+  assert.doesNotMatch(JSON.stringify(safe), /private|example|token|console|scriptUrl/i);
+  assert.equal(Object.isFrozen(safe.frontend), true);
+
+  assert.equal(classifyRenderProbe({
+    readyState: "complete",
+    bodyPresent: true,
+    elementCount: 0,
+    firstContentfulPaintObserved: false,
+    frontend: {
+      visibilityState: "visible",
+      viewportUsable: false,
+      appRootPresent: true,
+      frameworkMountObserved: true,
+      appRootNodeCount: 1,
+      appRootElementCount: 1,
+      moduleScriptCount: 1,
+      sameOriginModuleScriptCount: 1,
+    },
+  }).state, "healthy");
+
+  assert.equal(classifyRenderProbe({
+    readyState: "complete",
+    bodyPresent: true,
+    elementCount: 0,
+    firstContentfulPaintObserved: false,
+    frontend: {
+      visibilityState: "visible",
+      viewportUsable: true,
+      appRootPresent: true,
+      frameworkMountObserved: true,
+      appRootNodeCount: 1,
+      appRootElementCount: 1,
+      moduleScriptCount: 1,
+      sameOriginModuleScriptCount: 1,
+    },
+  }).state, "suspected-blank");
+});
+
 test("shell marker only accepts a currently populated desktop root", () => {
   assert.equal(classifyShellRenderProbe({
     readyState: "loading",
@@ -125,7 +223,7 @@ test("web-surface sanitizer emits only the metadata allowlist and clamps counter
       other: "9",
       url: "https://evil.invalid/?token=secret",
     },
-    recoveryStage: "clear-web-cache",
+    recoveryStage: "spa-route-nudge",
     recoveryResult: "failed",
     url: "http://127.0.0.1:8080/admin/ops?token=secret",
     title: "private title",
@@ -163,7 +261,7 @@ test("web-surface sanitizer emits only the metadata allowlist and clamps counter
       subframe: 12,
       other: 0,
     },
-    recoveryStage: "clear-web-cache",
+    recoveryStage: "spa-route-nudge",
     recoveryResult: "failed",
   });
   assert.equal(getterCalls, 0);
@@ -232,21 +330,21 @@ test("service recovery is ordered, concurrent observations deduplicate, and exha
   const first = gate.acquire("service-view", 1_000);
   assert.deepEqual(
     { kind: first.kind, stage: first.stage, attempt: first.attempt },
-    { kind: "run", stage: "reload-ignoring-cache", attempt: 1 },
+    { kind: "run", stage: "spa-route-nudge", attempt: 1 },
   );
   assert.equal(first.kind, "run");
 
   const duplicate = gate.acquire("service-view", 1_001);
   assert.deepEqual(
     { kind: duplicate.kind, stage: duplicate.stage, attempt: duplicate.attempt },
-    { kind: "deduplicated", stage: "reload-ignoring-cache", attempt: 1 },
+    { kind: "deduplicated", stage: "spa-route-nudge", attempt: 1 },
   );
   assert.equal(gate.complete("service-view", first.leaseId + 100, "failed", 1_002), false);
   assert.equal(gate.complete("service-view", first.leaseId, "failed", 1_003), true);
 
   const second = gate.acquire("service-view", 1_004);
   assert.equal(second.kind, "run");
-  assert.equal(second.stage, "clear-web-cache");
+  assert.equal(second.stage, "reload-ignoring-cache");
   assert.equal(second.attempt, 2);
   assert.equal(gate.complete("service-view", second.leaseId, "failed", 1_005), true);
 
@@ -289,12 +387,12 @@ test("a five-minute expiry starts a new sequence and invalidates an old concurre
 
   const fresh = gate.acquire("service-view", 10_000 + WEB_SURFACE_RECOVERY_WINDOW_MS);
   assert.equal(fresh.kind, "run");
-  assert.equal(fresh.stage, "reload-ignoring-cache");
+  assert.equal(fresh.stage, "spa-route-nudge");
   assert.equal(fresh.attempt, 1);
   assert.notEqual(fresh.leaseId, old.leaseId);
   assert.equal(gate.complete("service-view", old.leaseId, "succeeded", 10_001), false);
   assert.equal(gate.complete("service-view", fresh.leaseId, "failed", 10_000 + WEB_SURFACE_RECOVERY_WINDOW_MS + 1), true);
-  assert.equal(gate.acquire("service-view", 10_000 + WEB_SURFACE_RECOVERY_WINDOW_MS + 2).stage, "clear-web-cache");
+  assert.equal(gate.acquire("service-view", 10_000 + WEB_SURFACE_RECOVERY_WINDOW_MS + 2).stage, "reload-ignoring-cache");
 });
 
 test("desktop and service recovery sequences are independent", () => {
@@ -302,7 +400,7 @@ test("desktop and service recovery sequences are independent", () => {
   const service = gate.acquire("service-view", 50_000);
   const shell = gate.acquire("desktop-shell", 50_000);
   assert.equal(service.kind, "run");
-  assert.equal(service.stage, "reload-ignoring-cache");
+  assert.equal(service.stage, "spa-route-nudge");
   assert.equal(shell.kind, "run");
   assert.equal(shell.stage, "reload-shell");
   assert.throws(() => gate.acquire("unknown", 50_000), /web-surface-invalid/);

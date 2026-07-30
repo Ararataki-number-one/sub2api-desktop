@@ -250,7 +250,7 @@
       "title": "Sub2API page navigation failed",
       "userMessageZh": "Sub2API 管理页面没有加载成功。",
       "confidence": "medium",
-      "aiHint": "Compare the safe navigation class with current service health. If the service is healthy, recover only the service view and its cache."
+      "aiHint": "Compare the safe navigation class with current service health. If the service is healthy, use only the bounded display recovery and preserve login storage, persistent caches, WSL, Docker, Compose, containers, and the database."
     },
     {
       "faultCode": "desktop.service-view.blank-after-load",
@@ -259,6 +259,22 @@
       "userMessageZh": "Sub2API 服务仍可访问，但管理页面没有显示内容。",
       "confidence": "medium",
       "aiHint": "Distinguish a stale web cache or renderer problem from an official Sub2API frontend regression. Preserve login storage and do not restart WSL or Docker."
+    },
+    {
+      "faultCode": "sub2api.frontend.bootstrap-empty",
+      "layer": "sub2api-service",
+      "title": "Sub2API frontend did not mount",
+      "userMessageZh": "Sub2API 后端可访问，但官方网页前端没有挂载到页面。",
+      "confidence": "high",
+      "aiHint": "The local HTML and a module-script marker were present, but #app remained empty and no resource-policy or renderer failure was observed. Diagnose the official frontend bootstrap/module path or desktop embedding compatibility. Preserve login storage and do not restart WSL, Docker, Compose, containers, or the database."
+    },
+    {
+      "faultCode": "sub2api.frontend.router-empty",
+      "layer": "sub2api-service",
+      "title": "Sub2API frontend router stayed empty",
+      "userMessageZh": "Sub2API 官方网页框架已经启动，但当前路由没有显示页面。",
+      "confidence": "high",
+      "aiHint": "Vue mounted and exposed its router, but #app still had no rendered elements after bounded recovery. Compare the verified client revision with the official Sub2API route/bootstrap behavior. Preserve the running deployment and login session; do not restart WSL, Docker, Compose, containers, or the database."
     },
     {
       "faultCode": "desktop.service-view.blank-after-ready",

@@ -45,6 +45,19 @@ export type WebSurfaceProcessReason =
   | "unknown";
 
 export type WebSurfaceElementCountBucket = "unknown" | "0" | "1-4" | "5+";
+export type WebSurfaceVisibilityState = "unknown" | "visible" | "hidden" | "prerender";
+
+export interface WebSurfaceFrontendEvidenceV1 {
+  readonly schemaVersion: 1;
+  readonly visibilityState: WebSurfaceVisibilityState;
+  readonly viewportUsable: boolean | null;
+  readonly appRootPresent: boolean | null;
+  readonly frameworkMountObserved: boolean | null;
+  readonly appRootNodeCountBucket: WebSurfaceElementCountBucket;
+  readonly appRootElementCountBucket: WebSurfaceElementCountBucket;
+  readonly moduleScriptCountBucket: WebSurfaceElementCountBucket;
+  readonly sameOriginModuleScriptCountBucket: WebSurfaceElementCountBucket;
+}
 
 export interface WebSurfaceBlockedResourceCounts {
   readonly script: number;
@@ -56,8 +69,8 @@ export interface WebSurfaceBlockedResourceCounts {
 
 export type WebSurfaceRecoveryStage =
   | "none"
+  | "spa-route-nudge"
   | "reload-ignoring-cache"
-  | "clear-web-cache"
   | "recreate-service-view"
   | "reload-shell"
   | "recreate-shell"
@@ -83,6 +96,7 @@ export interface WebSurfaceEvidenceV1 {
   readonly bodyPresent: boolean | null;
   readonly elementCountBucket: WebSurfaceElementCountBucket;
   readonly firstContentfulPaintObserved: boolean | null;
+  readonly frontend?: WebSurfaceFrontendEvidenceV1;
   readonly blockedResourceCounts: WebSurfaceBlockedResourceCounts;
   readonly recoveryStage: WebSurfaceRecoveryStage;
   readonly recoveryResult: WebSurfaceRecoveryResult;
@@ -94,6 +108,7 @@ export interface RenderProbeClassification {
   readonly bodyPresent: boolean | null;
   readonly elementCountBucket: WebSurfaceElementCountBucket;
   readonly firstContentfulPaintObserved: boolean | null;
+  readonly frontend?: WebSurfaceFrontendEvidenceV1;
 }
 
 const SURFACES = new Set<WebSurface>(["desktop-shell", "service-view"]);
@@ -138,10 +153,11 @@ const PROCESS_REASONS = new Set<WebSurfaceProcessReason>([
   "unknown",
 ]);
 const ELEMENT_COUNT_BUCKETS = new Set<WebSurfaceElementCountBucket>(["unknown", "0", "1-4", "5+"]);
+const VISIBILITY_STATES = new Set<WebSurfaceVisibilityState>(["unknown", "visible", "hidden", "prerender"]);
 const RECOVERY_STAGES = new Set<WebSurfaceRecoveryStage>([
   "none",
+  "spa-route-nudge",
   "reload-ignoring-cache",
-  "clear-web-cache",
   "recreate-service-view",
   "reload-shell",
   "recreate-shell",
@@ -197,6 +213,42 @@ function blockedResourceCounts(value: unknown): WebSurfaceBlockedResourceCounts 
   });
 }
 
+function sanitizeFrontendEvidence(value: unknown): WebSurfaceFrontendEvidenceV1 | null {
+  const source = objectValue(value);
+  if (!source) return null;
+  return Object.freeze({
+    schemaVersion: 1,
+    visibilityState: enumValue(
+      ownDataValue(source, "visibilityState"),
+      VISIBILITY_STATES,
+      "unknown",
+    ),
+    viewportUsable: nullableBoolean(ownDataValue(source, "viewportUsable")),
+    appRootPresent: nullableBoolean(ownDataValue(source, "appRootPresent")),
+    frameworkMountObserved: nullableBoolean(ownDataValue(source, "frameworkMountObserved")),
+    appRootNodeCountBucket: enumValue(
+      ownDataValue(source, "appRootNodeCountBucket"),
+      ELEMENT_COUNT_BUCKETS,
+      "unknown",
+    ),
+    appRootElementCountBucket: enumValue(
+      ownDataValue(source, "appRootElementCountBucket"),
+      ELEMENT_COUNT_BUCKETS,
+      "unknown",
+    ),
+    moduleScriptCountBucket: enumValue(
+      ownDataValue(source, "moduleScriptCountBucket"),
+      ELEMENT_COUNT_BUCKETS,
+      "unknown",
+    ),
+    sameOriginModuleScriptCountBucket: enumValue(
+      ownDataValue(source, "sameOriginModuleScriptCountBucket"),
+      ELEMENT_COUNT_BUCKETS,
+      "unknown",
+    ),
+  });
+}
+
 /**
  * Converts an untrusted object into the sole allowlisted web-surface evidence
  * shape. An invalid or missing surface is rejected instead of being guessed.
@@ -208,6 +260,7 @@ export function sanitizeWebSurfaceEvidence(value: unknown): WebSurfaceEvidenceV1
   const surface = ownDataValue(source, "surface");
   if (typeof surface !== "string" || !SURFACES.has(surface as WebSurface)) return null;
 
+  const frontend = sanitizeFrontendEvidence(ownDataValue(source, "frontend"));
   return Object.freeze({
     schemaVersion: 1,
     surface: surface as WebSurface,
@@ -223,6 +276,7 @@ export function sanitizeWebSurfaceEvidence(value: unknown): WebSurfaceEvidenceV1
       "unknown",
     ),
     firstContentfulPaintObserved: nullableBoolean(ownDataValue(source, "firstContentfulPaintObserved")),
+    ...(frontend ? { frontend } : {}),
     blockedResourceCounts: blockedResourceCounts(ownDataValue(source, "blockedResourceCounts")),
     recoveryStage: enumValue(ownDataValue(source, "recoveryStage"), RECOVERY_STAGES, "none"),
     recoveryResult: enumValue(ownDataValue(source, "recoveryResult"), RECOVERY_RESULTS, "none"),
@@ -234,6 +288,28 @@ function elementCountBucket(value: unknown): WebSurfaceElementCountBucket {
   if (value === 0) return "0";
   if (value < 5) return "1-4";
   return "5+";
+}
+
+function classifyFrontendProbe(value: unknown): WebSurfaceFrontendEvidenceV1 | null {
+  const source = objectValue(value);
+  if (!source) return null;
+  return Object.freeze({
+    schemaVersion: 1,
+    visibilityState: enumValue(
+      ownDataValue(source, "visibilityState"),
+      VISIBILITY_STATES,
+      "unknown",
+    ),
+    viewportUsable: nullableBoolean(ownDataValue(source, "viewportUsable")),
+    appRootPresent: nullableBoolean(ownDataValue(source, "appRootPresent")),
+    frameworkMountObserved: nullableBoolean(ownDataValue(source, "frameworkMountObserved")),
+    appRootNodeCountBucket: elementCountBucket(ownDataValue(source, "appRootNodeCount")),
+    appRootElementCountBucket: elementCountBucket(ownDataValue(source, "appRootElementCount")),
+    moduleScriptCountBucket: elementCountBucket(ownDataValue(source, "moduleScriptCount")),
+    sameOriginModuleScriptCountBucket: elementCountBucket(
+      ownDataValue(source, "sameOriginModuleScriptCount"),
+    ),
+  });
 }
 
 /**
@@ -253,14 +329,21 @@ export function classifyRenderProbe(value: unknown): RenderProbeClassification {
   const firstContentfulPaintObserved = nullableBoolean(
     ownDataValue(source, "firstContentfulPaintObserved"),
   );
+  const frontend = classifyFrontendProbe(ownDataValue(source, "frontend"));
 
   let state: RenderProbeClassification["state"] = "pending";
   // DOM readiness remains mandatory, but one genuinely visible rectangle is
   // enough to prove that the page is not blank. Content quality and runtime
   // health are diagnosed separately and must not be inferred from DOM density.
+  const populatedAppRootInWarmViewport = frontend?.viewportUsable === false
+    && frontend.appRootPresent === true
+    && (
+      frontend.appRootElementCountBucket === "1-4"
+      || frontend.appRootElementCountBucket === "5+"
+    );
   if (
     bodyPresent === true
-    && (bucket === "1-4" || bucket === "5+")
+    && ((bucket === "1-4" || bucket === "5+") || populatedAppRootInWarmViewport)
     && (readyState === "interactive" || readyState === "complete")
   ) state = "healthy";
   else if (readyState === "complete") state = "suspected-blank";
@@ -271,6 +354,7 @@ export function classifyRenderProbe(value: unknown): RenderProbeClassification {
     bodyPresent,
     elementCountBucket: bucket,
     firstContentfulPaintObserved,
+    ...(frontend ? { frontend } : {}),
   });
 }
 
@@ -299,8 +383,8 @@ export function classifyShellRenderProbe(value: unknown): RenderProbeClassificat
 }
 
 const SERVICE_RECOVERY_STAGES = Object.freeze([
+  "spa-route-nudge",
   "reload-ignoring-cache",
-  "clear-web-cache",
   "recreate-service-view",
 ] as const);
 const SHELL_RECOVERY_STAGES = Object.freeze([

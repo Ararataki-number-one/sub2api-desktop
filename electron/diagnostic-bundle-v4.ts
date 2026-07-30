@@ -1201,6 +1201,7 @@ function webSurfaceReport(webSurface: WebSurfaceEvidenceV1 | null | undefined): 
     ];
   }
   const blocked = webSurface.blockedResourceCounts;
+  const frontend = webSurface.frontend;
   return [
     "## 网页显示层证据",
     "",
@@ -1209,6 +1210,9 @@ function webSurfaceReport(webSurface: WebSurfaceEvidenceV1 | null | undefined): 
     `- 来源类别 / 文档状态：\`${webSurface.originClass}\` / \`${webSurface.readyState}\``,
     `- 网络错误类别 / 进程退出原因：\`${webSurface.netErrorClass}\` / \`${webSurface.processReason}\``,
     `- 页面结构元数据：body=${String(webSurface.bodyPresent)}，元素数量分桶=\`${webSurface.elementCountBucket}\`，首次内容绘制=${String(webSurface.firstContentfulPaintObserved)}`,
+    ...(frontend ? [
+      `- 前端启动元数据：visibility=\`${frontend.visibilityState}\`，viewportUsable=${String(frontend.viewportUsable)}，appRoot=${String(frontend.appRootPresent)}，frameworkMount=${String(frontend.frameworkMountObserved)}，rootNodes=\`${frontend.appRootNodeCountBucket}\`，rootElements=\`${frontend.appRootElementCountBucket}\`，modules=\`${frontend.moduleScriptCountBucket}\`，sameOriginModules=\`${frontend.sameOriginModuleScriptCountBucket}\`。`,
+    ] : []),
     `- 安全策略拦截计数：script=${blocked.script}，xhr=${blocked.xhr}，websocket=${blocked.websocket}，subframe=${blocked.subframe}，other=${blocked.other}`,
     `- 页面恢复阶段 / 结果：\`${webSurface.recoveryStage}\` / \`${webSurface.recoveryResult}\``,
     "- 这些字段只能区分桌面 shell、Sub2API service view、缓存/渲染进程和官方前端资源问题；服务健康时不得因此重启 WSL、Docker 或容器。",
