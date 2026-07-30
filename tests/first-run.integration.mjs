@@ -54,6 +54,115 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+async function startSlowSpaServer() {
+  const sockets = new Set();
+  const slowResponses = new Set();
+  let slowRequestObserved = false;
+  const server = http.createServer((request, response) => {
+    const requestUrl = new URL(request.url || "/", "http://127.0.0.1");
+    if (requestUrl.pathname === "/health") {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      });
+      response.end('{"status":"ok"}');
+      return;
+    }
+    if (requestUrl.pathname === "/admin/ops") {
+      response.writeHead(302, {
+        location: "/admin/ops/view",
+        "cache-control": "no-store",
+      });
+      response.end();
+      return;
+    }
+    if (requestUrl.pathname === "/admin/ops/view") {
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'",
+        "cache-control": "no-store",
+      });
+      response.end(`<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>Safe slow SPA</title></head>
+  <body>
+    <main id="app"></main>
+    <script src="/app.js"></script>
+    <img src="/slow.png" alt="">
+  </body>
+</html>`);
+      return;
+    }
+    if (requestUrl.pathname === "/app.js") {
+      response.writeHead(200, {
+        "content-type": "text/javascript; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      response.end(`
+        const root = document.getElementById("app");
+        for (let index = 0; index < 6; index += 1) {
+          const block = document.createElement("div");
+          block.textContent = "safe-block-" + index;
+          root.appendChild(block);
+        }
+        document.documentElement.dataset.spaRendered = "true";
+        window.addEventListener("load", () => {
+          document.documentElement.dataset.windowLoad = "true";
+        });
+        fetch("/api/ping").then(() => {
+          document.documentElement.dataset.apiReady = "true";
+        });
+      `);
+      return;
+    }
+    if (requestUrl.pathname === "/api/ping") {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      });
+      response.end('{"ok":true}');
+      return;
+    }
+    if (requestUrl.pathname === "/slow.png") {
+      slowRequestObserved = true;
+      slowResponses.add(response);
+      response.on("close", () => slowResponses.delete(response));
+      response.writeHead(200, {
+        "content-type": "image/png",
+        "cache-control": "no-store",
+      });
+      response.write(Buffer.from([0x89]));
+      return;
+    }
+    response.writeHead(404, { "content-type": "text/plain" });
+    response.end("not found");
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const origin = `http://127.0.0.1:${address.port}`;
+  return {
+    origin,
+    port: address.port,
+    slowRequestObserved: () => slowRequestObserved,
+    async close() {
+      for (const response of slowResponses) response.destroy();
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 function requestCdp(origin, pathname, timeoutMs = 5_000) {
   const target = new URL(pathname, origin);
   return new Promise((resolve, reject) => {
@@ -138,7 +247,20 @@ async function waitForDesktopWindow(browser, timeoutMs = 120_000) {
   throw new Error("Timed out waiting for the Sub2API Desktop renderer over CDP");
 }
 
-async function prepareCdpTargets(origin, timeoutMs = 30_000) {
+async function waitForServiceWindow(browser, urlPrefix, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const context of browser.contexts()) {
+      for (const page of context.pages()) {
+        if (page.url().startsWith(urlPrefix)) return page;
+      }
+    }
+    await delay(100);
+  }
+  throw new Error("Timed out waiting for the isolated Sub2API service view over CDP");
+}
+
+async function prepareCdpTargets(origin, timeoutMs = 30_000, requiredUrlPrefix = "") {
   const deadline = Date.now() + timeoutMs;
   let blankFreePolls = 0;
   while (Date.now() < deadline) {
@@ -162,7 +284,12 @@ async function prepareCdpTargets(origin, timeoutMs = 30_000) {
       && target.url.startsWith("file:")
       && target.url.endsWith("/dist-renderer/index.html"),
     );
-    if (!rendererReady) {
+    const requiredTargetReady = !requiredUrlPrefix || targets.some((target) =>
+      target?.type === "page"
+      && typeof target.url === "string"
+      && target.url.startsWith(requiredUrlPrefix),
+    );
+    if (!rendererReady || !requiredTargetReady) {
       blankFreePolls = 0;
       await delay(100);
       continue;
@@ -215,13 +342,14 @@ async function stopChild(child) {
   await Promise.race([exited, delay(5_000)]);
 }
 
-async function launchWithUserData(name, settings) {
+async function launchWithUserData(name, settings, options = {}) {
   progress(`${name}: preparing isolated user data`);
   const userData = path.join(testRoot, name);
   await fs.mkdir(userData, { recursive: true });
   if (settings) await fs.writeFile(path.join(userData, "settings.json"), JSON.stringify(settings, null, 2), "utf8");
   const env = {
     ...process.env,
+    ...(options.extraEnv || {}),
     SUB2API_DESKTOP_SAFE_TEST: "1",
     SUB2API_DESKTOP_TEST_USER_DATA: userData,
   };
@@ -249,7 +377,7 @@ async function launchWithUserData(name, settings) {
     // finish before polling and closing the isolated blank target.
     await delay(750);
     progress(`${name}: preparing renderer target`);
-    await prepareCdpTargets(cdpOrigin);
+    await prepareCdpTargets(cdpOrigin, 30_000, options.requiredUrlPrefix || "");
     const versionResponse = await fetch(`${cdpOrigin}/json/version`, { signal: AbortSignal.timeout(5_000) });
     const versionBody = (await versionResponse.text()).slice(0, 512).replace(/\s+/g, " ");
     progress(`${name}: CDP version ${versionResponse.status} ${versionBody}`);
@@ -266,6 +394,17 @@ async function launchWithUserData(name, settings) {
       child,
       browser,
       window,
+      userData,
+      async closeNormally() {
+        const exited = new Promise((resolve) => child.once("exit", () => resolve(true)));
+        await window.evaluate(() => window.sub2apiDesktop.safeTestCloseWindow());
+        const exitedNormally = child.exitCode !== null || child.signalCode !== null
+          ? true
+          : await Promise.race([exited, delay(15_000).then(() => false)]);
+        await Promise.race([browser.close().catch(() => undefined), delay(3_000)]);
+        if (!exitedNormally) await stopChild(child);
+        return exitedNormally;
+      },
       async close() {
         await Promise.race([browser.close().catch(() => undefined), delay(3_000)]);
         await stopChild(child);
@@ -421,10 +560,98 @@ try {
     await existing.close();
   }
 
+  progress("service-dom-ready: starting isolated slow SPA");
+  const slowSpa = await startSlowSpaServer();
+  let serviceDomReadyVerified = false;
+  let normalCloseVerified = false;
+  try {
+    const serviceUrl = `${slowSpa.origin}/admin/ops`;
+    const serviceClient = await launchWithUserData("service-dom-ready", {
+      schemaVersion: 6,
+      setupComplete: true,
+      setupMode: "existing-wsl",
+      managedDistroClaimState: "unclaimed",
+      managedDistroInstallId: "",
+      managedDistroRegistrationId: "",
+      distro: testDistro,
+      projectDir: "~/sub2api-deploy",
+      serviceUrl,
+      servicePort: slowSpa.port,
+      apiGatewayEnabled: false,
+      apiGatewayPort: slowSpa.port === 18080 ? 18081 : 18080,
+      networkMode: "direct",
+      proxyPort: 7897,
+      relayPort: 17897,
+      autoStart: false,
+      autoLaunchClash: false,
+      clashPath: "",
+      autoCheckUpdates: false,
+      aggregateRequestDiagnostics: true,
+      updateManifestUrl: "",
+    }, {
+      extraEnv: {
+        SUB2API_DESKTOP_SAFE_TEST_SERVICE_READY: "1",
+      },
+      requiredUrlPrefix: serviceUrl,
+    });
+    let closedNormally = false;
+    try {
+      progress("service-dom-ready: waiting for visible service surface");
+      await serviceClient.window.waitForFunction(async () => {
+        const current = await window.sub2apiDesktop.bootstrap();
+        return current.status.serviceReady
+          && current.serviceVisible
+          && current.webSurface.state === "ready"
+          && current.webSurface.failureCode === null
+          && current.webSurface.recoveryAttempt === 0;
+      }, null, { timeout: 12_000 });
+      const servicePage = await waitForServiceWindow(serviceClient.browser, serviceUrl);
+      await servicePage.waitForFunction(() =>
+        document.documentElement.dataset.spaRendered === "true"
+        && document.documentElement.dataset.apiReady === "true",
+      null, { timeout: 5_000 });
+      const pageState = await servicePage.evaluate(() => ({
+        readyState: document.readyState,
+        spaRendered: document.documentElement.dataset.spaRendered === "true",
+        apiReady: document.documentElement.dataset.apiReady === "true",
+        windowLoad: document.documentElement.dataset.windowLoad === "true",
+        visibleBlocks: document.querySelectorAll("#app > div").length,
+      }));
+      assert.equal(slowSpa.slowRequestObserved(), true);
+      assert.equal(pageState.readyState, "interactive");
+      assert.equal(pageState.spaRendered, true);
+      assert.equal(pageState.apiReady, true);
+      assert.equal(pageState.windowLoad, false);
+      assert.equal(pageState.visibleBlocks, 6);
+      progress("service-dom-ready: closing through the normal window path");
+      assert.equal(await serviceClient.closeNormally(), true);
+      closedNormally = true;
+      const diagnosticEntries = await fs.readdir(
+        path.join(serviceClient.userData, "diagnostics"),
+        { withFileTypes: true },
+      ).catch(() => []);
+      assert.deepEqual(
+        diagnosticEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+        [],
+      );
+      normalCloseVerified = true;
+      serviceDomReadyVerified = true;
+    } finally {
+      if (!closedNormally) {
+        progress("service-dom-ready: closing isolated client");
+        await serviceClient.close();
+      }
+    }
+  } finally {
+    await slowSpa.close();
+  }
+
   process.stdout.write(JSON.stringify({
     freshInstall: true,
     existingSettingsLoaded: true,
     localhostNormalized: true,
+    serviceDomReadyVerified,
+    normalCloseVerified,
     ...(officialVersion ? { officialVersion } : {}),
   }) + "\n");
 } finally {

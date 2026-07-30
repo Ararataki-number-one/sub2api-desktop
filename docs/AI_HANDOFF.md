@@ -62,10 +62,16 @@ details, Token, Cookie, login storage, screenshot, local user path, or container
 logs. Do not ask the user to supply those excluded values.
 
 If `desktop.service-view.resource-policy-blocked` is reported, compare the exact
-verified client source with the exact official Sub2API frontend revision. Never
-recommend allowing an arbitrary origin. If safe page recovery is exhausted
-while the service remains healthy, preserve the deployment and diagnose the
-official frontend/cache/display path; do not restart WSL, Docker, Compose, or
+verified client source with the exact official Sub2API frontend revision. The
+desktop gate requires a local main-document response with an explicit enforced
+CSP before an active cross-origin request can proceed. A 304 without an explicit
+CSP remains fail-closed and the bounded recovery path retries without cache.
+Chromium remains responsible for the exact directive/source match applicable to
+each document or frame. The desktop does not copy a parent document's CSP onto a
+child-frame document. Never recommend allowing an arbitrary origin, disabling
+Chromium web security, or hard-coding an unverified frontend host. If safe page
+recovery is exhausted while the service remains healthy, preserve the
+deployment and diagnose the official frontend/cache/display path; do not restart WSL, Docker, Compose, or
 containers.
 
 An HTTP 503 from `/responses` is not, by itself, proof that WSL or Docker is

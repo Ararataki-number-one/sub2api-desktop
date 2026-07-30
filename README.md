@@ -8,7 +8,7 @@ Sub2API Desktop 是一个 Windows 一站式客户端，用来管理运行在 WSL
 > Sub2API Desktop 是独立的社区客户端，不是 Sub2API 官方项目，也不代表 Sub2API 上游维护者。客户端问题与发行包问题请在本客户端仓库处理。
 
 > [!WARNING]
-> 0.6.1 仍是未签名测试构建。维护者公开仓库是 <https://github.com/Ararataki-number-one/sub2api-desktop>，但桌面更新模块、频道和公钥资源不会打入生产包，因此桌面客户端自更新仍未启用。SHA-256 只能校验文件是否一致，不能替代 Windows Authenticode 发布者签名。
+> 0.6.2 仍是未签名测试构建。维护者公开仓库是 <https://github.com/Ararataki-number-one/sub2api-desktop>，但桌面更新模块、频道和公钥资源不会打入生产包，因此桌面客户端自更新仍未启用。SHA-256 只能校验文件是否一致，不能替代 Windows Authenticode 发布者签名。
 
 ## 分享版快速开始
 
@@ -18,11 +18,11 @@ Sub2API Desktop 是一个 Windows 一站式客户端，用来管理运行在 WSL
 - 支持与隐私边界：[SUPPORT.md](SUPPORT.md)、[SECURITY.md](SECURITY.md)
 - 第三方项目与许可证：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
-分享版不捆绑 Sub2API、WSL、Docker、Docker Desktop、Clash Verge/Clash Verge Rev、CC Switch、容器镜像、账号、API 密钥、代理配置或订阅。0.6.1 的自动配置器会在用户确认 UAC 后，从 Microsoft、Docker 和 Sub2API 的固定官方来源安装受支持的组件；下载内容不塞进客户端安装包，因此体积仍保持较小。
+分享版不捆绑 Sub2API、WSL、Docker、Docker Desktop、Clash Verge/Clash Verge Rev、CC Switch、容器镜像、账号、API 密钥、代理配置或订阅。0.6.2 的自动配置器会在用户确认 UAC 后，从 Microsoft、Docker 和 Sub2API 的固定官方来源安装受支持的组件；下载内容不塞进客户端安装包，因此体积仍保持较小。
 
 全新 Windows x64 机器只需下载 Release、核对 SHA-256、启动客户端并点击“开始自动配置”。客户端会检查 Windows、WSL 与 Virtual Machine Platform 状态，启用或更新 WSL，安装客户端托管的 Ubuntu 24.04，在 WSL 内安装 Docker Engine、Compose 和基础工具，再部署并验证 Sub2API。需要重启 Windows、重新打开客户端或网络临时中断时，配置 journal 会从最后一个已经验证的步骤继续。已有部署不会被自动接管或覆盖，可在高级设置中继续使用原 WSL 项目。
 
-软件不能绕过被拒绝的 UAC、BIOS/UEFI 中关闭的硬件虚拟化、用户拒绝执行的 Windows 重启、磁盘不足、断网或外部服务宕机。遇到这些外部阻断时，0.6.1 会保留已完成步骤、不破坏已有数据、显示明确的下一步，并允许条件恢复后继续，而不是错误地显示配置成功。
+软件不能绕过被拒绝的 UAC、BIOS/UEFI 中关闭的硬件虚拟化、用户拒绝执行的 Windows 重启、磁盘不足、断网或外部服务宕机。遇到这些外部阻断时，0.6.2 会保留已完成步骤、不破坏已有数据、显示明确的下一步，并允许条件恢复后继续，而不是错误地显示配置成功。
 
 Sub2API 官方上游：<https://github.com/Wei-Shaw/sub2api>。上游采用 GNU LGPL-3.0，许可证见 <https://github.com/Wei-Shaw/sub2api/blob/main/LICENSE> 和 <https://www.gnu.org/licenses/lgpl-3.0.html>。
 
@@ -61,7 +61,7 @@ http://127.0.0.1:8080/admin/ops
 
 ## 一键自动配置与环境检测
 
-0.6.1 面向全新电脑的默认模式是客户端托管的 Ubuntu 24.04。首次设置统一检测 Windows 版本与架构、WSL/Virtual Machine Platform、待重启状态、托管发行版、systemd、基础工具、Docker Engine 与 daemon、Docker Compose v2、网络、磁盘、项目结构，以及 PostgreSQL、Redis 和 Sub2API 服务。一个按钮会按固定顺序完成可自动完成的步骤：
+0.6.2 面向全新电脑的默认模式是客户端托管的 Ubuntu 24.04。首次设置统一检测 Windows 版本与架构、WSL/Virtual Machine Platform、待重启状态、托管发行版、systemd、基础工具、Docker Engine 与 daemon、Docker Compose v2、网络、磁盘、项目结构，以及 PostgreSQL、Redis 和 Sub2API 服务。一个按钮会按固定顺序完成可自动完成的步骤：
 
 1. 请求 UAC 后启用或更新 WSL，并安装官方 Ubuntu 24.04；若 Windows 要求重启，保存进度并等待重启。
 2. 使用内置且经过 SHA-256 校验的固定脚本，在 WSL 内启用 systemd、安装基础工具、Docker 官方仓库、Docker Engine 与 Compose，并验证 daemon。
@@ -98,12 +98,14 @@ http://127.0.0.1:8080/admin/ops
 
 ## 空白页面恢复
 
-0.6.1 会区分两类看起来相似的问题：
+0.6.2 会区分两类看起来相似的问题：
 
 - 顶部工具栏仍在，只有下面的 Sub2API 原网页空白：通常是原网页没有完成渲染、网页渲染进程异常或本地网页缓存问题。
 - 连顶部工具栏也不见了，整个窗口空白：通常是客户端自己的界面渲染异常，不代表 WSL、Docker 或 Sub2API 已经损坏。
 
 客户端会在不读取网页正文的前提下检查页面是否真正渲染，并在确认空白后限次自动恢复。原网页按“忽略缓存刷新、清理 HTTP Cache/CacheStorage/Service Worker、用同一持久会话重建网页视图”的顺序处理；Cookie、localStorage 和 IndexedDB 不会被清除，因此登录和网页数据会保留。页面恢复只处理显示层，不会重启 WSL、Docker、PostgreSQL、Redis 或 Sub2API，也不会修改账号和数据库。
+
+0.6.2 还修复了“状态显示 Sub2API 已就绪，但网页一直进不去”的误判：只要 Vue 管理页已经进入 DOM 可交互状态并出现可见内容，即使可选资源仍在加载，也会正常显示。客户端不再无条件挡住由 Chromium 按各页面自身适用 CSP 判定可以加载的外部 HTTPS 资源；Clash 模式下这些资源走当前 Mixed 端口，本机 Sub2API 请求仍保持直连。切换网络模式或端口只会重配网页连接并重新加载，不会清除登录、重建容器或修改数据库。
 
 若工具栏仍在，可使用页面上的“恢复页面（保留登录）”或工具栏刷新入口。若整个窗口空白，按 `Alt` 显示应用菜单，再选择“恢复 Sub2API 页面（保留登录）”或“重新加载客户端界面”。自动恢复次数用尽后不会无限刷新；恢复卡仍提供重新只读检测、导出 AI 维修包和打开维修包目录。Sub2API 服务确实不可用、网络中断、系统或显卡驱动异常时，显示层恢复可能无法解决，需按自检结果处理。
 
@@ -125,7 +127,7 @@ http://127.0.0.1:8080/admin/ops
 - `停止应用`：只停止 `sub2api`；数据库和 Redis 保持运行。
 - `备份并更新`：先备份数据库与配置，再拉取最新镜像并只重建 `sub2api`。
 
-0.6.1 提供统一诊断的两种深度：快速检测用于日常确认桌面进程、WSL、Docker、Compose、PostgreSQL、Redis、Sub2API、本机端口、代理链路和账号池聚合状态；完整检测在此基础上增加官方 Release、Docker 镜像与本地镜像锁的一致性检查。诊断按依赖顺序运行，前置能力缺失时会跳过无意义的后续探测，并给出最可能的故障层和允许的恢复方式。
+0.6.2 提供统一诊断的两种深度：快速检测用于日常确认桌面进程、WSL、Docker、Compose、PostgreSQL、Redis、Sub2API、本机端口、代理链路和账号池聚合状态；完整检测在此基础上增加官方 Release、Docker 镜像与本地镜像锁的一致性检查。诊断按依赖顺序运行，前置能力缺失时会跳过无意义的后续探测，并给出最可能的故障层和允许的恢复方式。
 
 “对话失败自检”不会发送真实或付费模型请求。它结合最近一次仅元数据的 `/responses` 观察、服务健康、账号池聚合计数、代理探测和 5 分钟请求质量，区分 Windows/WSL、Docker/Compose、PostgreSQL、Redis、Sub2API、本地凭据或请求配置、账号池、代理网络和上游供应商故障。HTTP 503 本身不会触发 WSL、Docker 或容器重启；本地链路健康时，账号或上游异常只报告原因。
 
@@ -169,7 +171,7 @@ weishaw/sub2api:<version>@sha256:<index-digest>
 
 上游检查会分别记录 GitHub 最新稳定 Release 的精确 tag、tag 对象和 commit SHA，以及 Docker registry 当前返回的 manifest digest。每周工作流生成的 JSON 明确标记为 `metadata-only` 和 `changesApplied=false`：它不拉取镜像层、不运行容器，也不修改本机部署。GitHub tag/模板发生变化或任一检查失败时会创建维护 issue；Docker digest 报告只作为人工对比证据，digest 单独变化不会自动告警或更新 Sub2API。实际切换始终必须由用户在客户端中明确确认。
 
-源码保留未来桌面更新频道所需的 Ed25519 清单验证、SHA-256 下载校验和维护工具，清单格式见 `update-manifest.example.json`。0.6.1 已有公开源码与 Release 仓库，但生产包仍排除未启用的更新模块、频道和公钥资源，发布流程也不生成客户端更新清单，因此桌面客户端自身不会自动更新。未来必须先配置受保护的签名密钥、稳定频道与 Authenticode 发布身份，再发布一个需要手动安装的引导版本；此后的版本才能安全启用自更新。Sub2API 服务更新不受此限制，继续使用 GitHub Release、镜像版本、revision 和 digest 的严格一致性验证。
+源码保留未来桌面更新频道所需的 Ed25519 清单验证、SHA-256 下载校验和维护工具，清单格式见 `update-manifest.example.json`。0.6.2 已有公开源码与 Release 仓库，但生产包仍排除未启用的更新模块、频道和公钥资源，发布流程也不生成客户端更新清单，因此桌面客户端自身不会自动更新。未来必须先配置受保护的签名密钥、稳定频道与 Authenticode 发布身份，再发布一个需要手动安装的引导版本；此后的版本才能安全启用自更新。Sub2API 服务更新不受此限制，继续使用 GitHub Release、镜像版本、revision 和 digest 的严格一致性验证。
 
 ## 配置隔离
 
@@ -243,7 +245,7 @@ pnpm dist:share
 
 面向普通用户的公开版本应使用受信任的 Authenticode 证书或可信 Windows 签名服务，并对应用程序、Setup 和 Portable 产物使用 SHA-256 与可信时间戳。签名后必须重新生成校验和，再从 GitHub draft Release 下载并复验签名与哈希。
 
-源码中的未来更新器只允许同一 GitHub 仓库内从 `releases/latest/download` 到版本化资产，再到 GitHub 官方对象存储的受控 HTTPS 跳转；其他跨站或降级跳转会被拒绝。0.6.1 发布工作流不会打包该模块，也不会生成或发布客户端更新清单。未来启用桌面自更新时，必须使用受保护的 Ed25519 私钥生成签名清单，并把匹配的可信公钥随引导版本发布。
+源码中的未来更新器只允许同一 GitHub 仓库内从 `releases/latest/download` 到版本化资产，再到 GitHub 官方对象存储的受控 HTTPS 跳转；其他跨站或降级跳转会被拒绝。0.6.2 发布工作流不会打包该模块，也不会生成或发布客户端更新清单。未来启用桌面自更新时，必须使用受保护的 Ed25519 私钥生成签名清单，并把匹配的可信公钥随引导版本发布。
 
 ## 安全说明
 

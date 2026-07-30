@@ -477,6 +477,7 @@ export interface DesktopBridge {
   setOverlay(visible: boolean): Promise<void>;
   reloadService(): Promise<void>;
   rendererReady(state?: "ready" | "fatal"): Promise<void>;
+  safeTestCloseWindow(): Promise<void>;
   recoverServicePage(): Promise<WebSurfaceRecoveryResult>;
   checkOfficialRelease(force?: boolean): Promise<VerifiedUpstreamRelease>;
   recheckRequestQuality(): Promise<RequestQualityState>;

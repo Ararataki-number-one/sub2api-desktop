@@ -88,6 +88,13 @@ import {
   type WebSurfaceRecoveryStage,
   type WebSurfaceState,
 } from "./web-surface-health.js";
+import {
+  createServiceDocumentPolicy,
+  isSameLocalServiceOrigin,
+  readContentSecurityPolicyHeaders,
+  shouldAllowServiceResource,
+  type ServiceDocumentPolicy,
+} from "./service-resource-policy.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOLBAR_HEIGHT = 54;
@@ -97,7 +104,6 @@ const HEALTH_CHECK_INTERVAL_MS = 2 * 60_000;
 const HEALTH_FAILURE_THRESHOLD = 3;
 const API_OBSERVATION_FRESHNESS_MS = 10 * 60_000;
 const OFFICIAL_TEMPLATE_FALLBACK = UPSTREAM_COMPATIBILITY.provision.tag;
-const BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES = new Set(["subFrame", "script", "xhr", "ping", "webSocket"]);
 const SERVICE_RENDER_PROBE_DELAYS_MS = [1_200, 2_500, 5_000] as const;
 const SERVICE_RENDER_PROBE_TIMEOUT_MS = 2_000;
 const SERVICE_NAVIGATION_TIMEOUT_MS = 15_000;
@@ -200,6 +206,11 @@ type ServiceNavigationToken = {
   url: string;
   startedAt: number;
 };
+type PendingServiceDocumentPolicy = {
+  requestId: number;
+  documentUrl: string;
+  policy: ServiceDocumentPolicy | null;
+};
 let serviceNavigationToken: ServiceNavigationToken | null = null;
 let serviceNavigationQueue: Promise<void> = Promise.resolve();
 type ServiceViewReplacement = {
@@ -215,6 +226,14 @@ let serviceUnresponsiveTimer: NodeJS.Timeout | null = null;
 let serviceRuntimeEpoch = 0;
 let serviceReloadAfterRecoveryEpoch: number | null = null;
 let serviceLoadPromise: Promise<void> | null = null;
+const serviceDocumentPolicies = new Map<number, ServiceDocumentPolicy>();
+const pendingServiceDocumentPolicies = new Map<number, PendingServiceDocumentPolicy>();
+const serviceMainFrameRequestIds = new Map<number, number>();
+const serviceSessionProxyFingerprints = new WeakMap<Electron.Session, string>();
+const serviceSessionProxyQueues = new WeakMap<Electron.Session, Promise<void>>();
+const configuredServiceSessions = new WeakSet<Electron.Session>();
+const expectedServiceViewRetirements = new WeakSet<WebContentsView>();
+const expectedShellRetirements = new WeakSet<BrowserWindow>();
 let shellRendererReady = false;
 let shellReadyTimer: NodeJS.Timeout | null = null;
 let shellUnresponsiveTimer: NodeJS.Timeout | null = null;
@@ -442,6 +461,59 @@ function closeOwnerWebContents(owner: WebContentsOwner | null | undefined): void
   } catch {
     // Disposal is best effort; a renderer that already exited is closed.
   }
+}
+
+function markServiceViewRetiring(view: WebContentsView | null | undefined): void {
+  if (!view) return;
+  expectedServiceViewRetirements.add(view);
+}
+
+function clearServiceDocumentState(view: WebContentsView | null | undefined): void {
+  if (!view) return;
+  try {
+    serviceDocumentPolicies.delete(view.webContents.id);
+    pendingServiceDocumentPolicies.delete(view.webContents.id);
+    serviceMainFrameRequestIds.delete(view.webContents.id);
+  } catch {
+    // These maps contain metadata only and the view may already be detached.
+  }
+}
+
+function closeServiceView(view: WebContentsView | null | undefined): void {
+  markServiceViewRetiring(view);
+  clearServiceDocumentState(view);
+  closeOwnerWebContents(view);
+}
+
+function markServiceViewRetiringForHostClose(
+  host: BrowserWindow,
+  view: WebContentsView | null | undefined,
+): void {
+  if (!view) return;
+  markServiceViewRetiring(view);
+  // BrowserWindow.close() can still be cancelled by a later close listener or
+  // by beforeunload. Restore crash monitoring on the next turn when both the
+  // host and its embedded page remain alive.
+  setTimeout(() => {
+    if (!host.isDestroyed() && !ownerWebContentsDestroyed(view)) {
+      expectedServiceViewRetirements.delete(view);
+    }
+  }, 0);
+}
+
+function markShellRetiringForHostClose(host: BrowserWindow): void {
+  expectedShellRetirements.add(host);
+  setTimeout(() => {
+    if (!host.isDestroyed() && !ownerWebContentsDestroyed(host)) {
+      expectedShellRetirements.delete(host);
+    }
+  }, 0);
+}
+
+function destroyShell(host: BrowserWindow | null | undefined): void {
+  if (!host || host.isDestroyed()) return;
+  expectedShellRetirements.add(host);
+  host.destroy();
 }
 
 async function completesWithin(operation: Promise<unknown>, milliseconds: number): Promise<boolean> {
@@ -791,11 +863,7 @@ function localServiceOrigin(): string {
 }
 
 function isLocalServiceUrl(value: string): boolean {
-  try {
-    return new URL(value).origin === localServiceOrigin();
-  } catch {
-    return false;
-  }
+  return isSameLocalServiceOrigin(localServiceOrigin(), value);
 }
 
 function localDevUrl(): string | undefined {
@@ -1316,7 +1384,9 @@ function waitForServiceNavigation(
         const contents = view.webContents;
         if (contents) {
           contents.removeListener("did-start-navigation", onStart);
-          contents.removeListener("did-finish-load", onFinish);
+          contents.removeListener("will-redirect", onStart);
+          contents.removeListener("dom-ready", onReady);
+          contents.removeListener("did-finish-load", onReady);
           contents.removeListener("did-fail-load", onFail);
           contents.removeListener("destroyed", onDestroyed);
         }
@@ -1325,27 +1395,23 @@ function waitForServiceNavigation(
       }
       resolve(value);
     };
-    const onStart = (_event: Electron.Event, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+    const onStart = (_event: Electron.Event, url: string, isInPlace: boolean, isMainFrame: boolean) => {
       if (!isMainFrame || isInPlace || view !== serviceView) return;
-      if (navigationStarted && expectedToken && serviceNavigationToken !== expectedToken) {
+      if (!isLocalServiceUrl(url)) {
         finish(false);
         return;
       }
+      // A same-origin redirect emits another main-frame start and advances the
+      // navigation token. Follow the newest local document in this serialized
+      // recovery operation instead of treating the redirect as a second load.
       expectedToken = serviceNavigationToken;
       navigationStarted = Boolean(expectedToken);
     };
-    const onFinish = () => {
+    const onReady = () => {
       if (
         !navigationStarted
         || !expectedToken
         || !isCurrentServiceNavigation(view, expectedToken)
-        || (() => {
-          try {
-            return view.webContents.isLoadingMainFrame();
-          } catch {
-            return true;
-          }
-        })()
       ) return;
       finish(true);
     };
@@ -1354,7 +1420,7 @@ function waitForServiceNavigation(
       _event: Electron.Event,
       code: number,
       _description: string,
-      _validatedUrl: string,
+      validatedUrl: string,
       isMainFrame: boolean,
     ) => {
       if (
@@ -1363,6 +1429,7 @@ function waitForServiceNavigation(
         && navigationStarted
         && expectedToken
         && isCurrentServiceNavigation(view, expectedToken)
+        && (!validatedUrl || validatedUrl === expectedToken.url)
       ) finish(false);
     };
     timer = setTimeout(() => finish(false), SERVICE_NAVIGATION_TIMEOUT_MS);
@@ -1373,7 +1440,9 @@ function waitForServiceNavigation(
         return;
       }
       contents.on("did-start-navigation", onStart);
-      contents.once("did-finish-load", onFinish);
+      contents.on("will-redirect", onStart);
+      contents.on("dom-ready", onReady);
+      contents.on("did-finish-load", onReady);
       contents.on("did-fail-load", onFail);
       contents.once("destroyed", onDestroyed);
       const result = action();
@@ -3493,23 +3562,187 @@ function installApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function serviceSessionProxyConfiguration(): {
+  fingerprint: string;
+  config: Electron.ProxyConfig;
+} {
+  const settings = settingsStore.get();
+  if (settings.networkMode !== "clash") {
+    return {
+      fingerprint: "direct",
+      config: { mode: "direct" },
+    };
+  }
+  return {
+    fingerprint: `clash:${settings.proxyPort}`,
+    config: {
+      mode: "fixed_servers",
+      proxyRules: `127.0.0.1:${settings.proxyPort}`,
+      proxyBypassRules: "<local>",
+    },
+  };
+}
+
+function configureServiceSessionProxy(serviceSession: Electron.Session): Promise<void> {
+  const { fingerprint, config } = serviceSessionProxyConfiguration();
+  const previousTask = serviceSessionProxyQueues.get(serviceSession) || Promise.resolve();
+  const task = previousTask.catch(() => undefined).then(async () => {
+    const previousFingerprint = serviceSessionProxyFingerprints.get(serviceSession) || "";
+    if (fingerprint === previousFingerprint) return;
+    await serviceSession.setProxy(config);
+    serviceSessionProxyFingerprints.set(serviceSession, fingerprint);
+    if (previousFingerprint) await serviceSession.closeAllConnections();
+  });
+  serviceSessionProxyQueues.set(serviceSession, task);
+  return task.finally(() => {
+    if (serviceSessionProxyQueues.get(serviceSession) === task) {
+      serviceSessionProxyQueues.delete(serviceSession);
+    }
+  });
+}
+
+function activeServiceWebContentsId(): number | null {
+  const view = serviceView;
+  if (!view || ownerWebContentsDestroyed(view)) return null;
+  try {
+    return view.webContents.id;
+  } catch {
+    return null;
+  }
+}
+
+function sameServiceDocumentUrl(left: string, right: string): boolean {
+  try {
+    return new URL(left).href === new URL(right).href;
+  } catch {
+    return false;
+  }
+}
+
+function commitPendingServiceDocumentPolicy(webContentsId: number, documentUrl: string): boolean {
+  const pending = pendingServiceDocumentPolicies.get(webContentsId);
+  if (
+    !pending
+    || serviceMainFrameRequestIds.get(webContentsId) !== pending.requestId
+    || !sameServiceDocumentUrl(pending.documentUrl, documentUrl)
+  ) return false;
+  if (pending.policy) serviceDocumentPolicies.set(webContentsId, pending.policy);
+  else serviceDocumentPolicies.delete(webContentsId);
+  pendingServiceDocumentPolicies.delete(webContentsId);
+  return true;
+}
+
 async function configureServiceSession(view: WebContentsView): Promise<void> {
   const serviceSession = view.webContents.session;
-  await serviceSession.setProxy({ mode: "direct" });
+  await configureServiceSessionProxy(serviceSession);
+  if (configuredServiceSessions.has(serviceSession)) return;
+
   serviceSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   serviceSession.setPermissionCheckHandler(() => false);
-  serviceSession.webRequest.onBeforeRequest(
-      { urls: ["http://*/*", "https://*/*"] },
-      (details, callback) => {
-        const cancelled = BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES.has(details.resourceType)
-          && !isLocalServiceUrl(details.url);
-        if (cancelled && view === serviceView) incrementBlockedResource(details.resourceType);
-        callback({ cancel: cancelled });
-      },
+  serviceSession.webRequest.onHeadersReceived(
+    { urls: ["http://*/*", "https://*/*"] },
+    (details, callback) => {
+      try {
+        if (
+          details.resourceType === "mainFrame"
+          && details.webContentsId !== undefined
+          && isLocalServiceUrl(details.url)
+          && serviceMainFrameRequestIds.get(details.webContentsId) === details.id
+        ) {
+          const headers = readContentSecurityPolicyHeaders(details.responseHeaders);
+          const intermediateRedirect = details.statusCode >= 300
+            && details.statusCode < 400
+            && details.statusCode !== 304;
+          if (!intermediateRedirect) {
+            // A 304 without an explicit CSP cannot prove that this process
+            // previously verified the cached representation. Keep the desktop
+            // gate closed; the bounded recovery path will retry without cache.
+            const policy = (
+              (details.statusCode === 304 || (details.statusCode >= 200 && details.statusCode < 300))
+              && headers.length > 0
+            )
+              ? createServiceDocumentPolicy(details.url, headers)
+              : null;
+            pendingServiceDocumentPolicies.set(details.webContentsId, {
+              requestId: details.id,
+              documentUrl: details.url,
+              policy,
+            });
+          }
+        }
+      } catch {
+        if (
+          details.webContentsId !== undefined
+          && serviceMainFrameRequestIds.get(details.webContentsId) === details.id
+        ) {
+          pendingServiceDocumentPolicies.set(details.webContentsId, {
+            requestId: details.id,
+            documentUrl: details.url,
+            policy: null,
+          });
+        }
+      } finally {
+        callback({});
+      }
+    },
   );
+  serviceSession.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
+    (details, callback) => {
+      let cancelled = true;
+      try {
+        const localMainFrame = details.resourceType === "mainFrame" && isLocalServiceUrl(details.url);
+        if (localMainFrame && details.webContentsId !== undefined) {
+          // Bind response metadata to this exact request. Keep the currently
+          // committed document policy until a final local response replaces
+          // it, because an aborted navigation leaves the old page running.
+          serviceMainFrameRequestIds.set(details.webContentsId, details.id);
+          pendingServiceDocumentPolicies.delete(details.webContentsId);
+        }
+        const allowed = details.resourceType === "mainFrame"
+          ? localMainFrame
+          : shouldAllowServiceResource({
+            serviceUrl: settingsStore.get().serviceUrl,
+            requestUrl: details.url,
+            resourceType: details.resourceType,
+            documentPolicy: details.webContentsId === undefined
+              ? null
+              : pendingServiceDocumentPolicies.has(details.webContentsId)
+                ? pendingServiceDocumentPolicies.get(details.webContentsId)?.policy
+                : serviceDocumentPolicies.get(details.webContentsId),
+          });
+        cancelled = !allowed;
+        if (cancelled && details.webContentsId === activeServiceWebContentsId()) {
+          incrementBlockedResource(details.resourceType);
+        }
+      } catch {
+        cancelled = true;
+      } finally {
+        callback({ cancel: cancelled });
+      }
+    },
+  );
+  configuredServiceSessions.add(serviceSession);
 }
 
 function attachServiceViewEvents(view: WebContentsView): void {
+  const viewWebContentsId = view.webContents.id;
+  const acceptCurrentMainDocument = (readyState: "interactive" | "complete") => {
+    const token = serviceNavigationToken;
+    if (!token || !isCurrentServiceNavigation(view, token)) return;
+    if (!commitPendingServiceDocumentPolicy(viewWebContentsId, token.url)) return;
+    const navigationGeneration = token.generation;
+    clearServiceNavigationTimer();
+    recordWebSurfaceEvidence("service-view", "pending", {
+      readyState,
+      netErrorClass: "none",
+      processReason: "none",
+    });
+    if (!serviceRecoveryPromise) {
+      if (navigationGeneration !== serviceNavigationGeneration) return;
+      scheduleServiceSurfaceValidation(view, navigationGeneration, "initial-load");
+    }
+  };
   view.webContents.setWindowOpenHandler(({ url }) => {
     if (isLocalServiceUrl(url)) {
       void serializeServiceNavigation(async () => {
@@ -3526,10 +3759,20 @@ function attachServiceViewEvents(view: WebContentsView): void {
       openExternalUrl(url);
     }
   });
-  view.webContents.on("will-redirect", (event, url) => {
+  view.webContents.on("will-redirect", (event, url, isInPlace, isMainFrame) => {
     if (!isLocalServiceUrl(url)) {
       event.preventDefault();
       openExternalUrl(url);
+      return;
+    }
+    const token = serviceNavigationToken;
+    if (
+      isMainFrame
+      && !isInPlace
+      && token
+      && isCurrentServiceNavigation(view, token)
+    ) {
+      serviceNavigationToken = { ...token, url };
     }
   });
   view.webContents.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
@@ -3571,27 +3814,8 @@ function attachServiceViewEvents(view: WebContentsView): void {
       recoveryResult: serviceRecoveryPromise ? "pending" : "none",
     });
   });
-  view.webContents.on("did-finish-load", () => {
-    const token = serviceNavigationToken;
-    let loadingMainFrame = true;
-    try {
-      loadingMainFrame = view.webContents.isLoadingMainFrame();
-    } catch {
-      // The view may be detached between the event and this check.
-    }
-    if (!token || !isCurrentServiceNavigation(view, token) || loadingMainFrame) return;
-    const navigationGeneration = token.generation;
-    clearServiceNavigationTimer();
-    recordWebSurfaceEvidence("service-view", "pending", {
-      readyState: "complete",
-      netErrorClass: "none",
-      processReason: "none",
-    });
-    if (!serviceRecoveryPromise) {
-      if (navigationGeneration !== serviceNavigationGeneration) return;
-      scheduleServiceSurfaceValidation(view, serviceNavigationGeneration, "initial-load");
-    }
-  });
+  view.webContents.on("dom-ready", () => acceptCurrentMainDocument("interactive"));
+  view.webContents.on("did-finish-load", () => acceptCurrentMainDocument("complete"));
   view.webContents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
     if (
       !isMainFrame
@@ -3605,9 +3829,11 @@ function attachServiceViewEvents(view: WebContentsView): void {
   });
   view.webContents.on(
     "did-fail-load",
-    (_event, code, _description, _validatedUrl, isMainFrame) => {
+    (_event, code, _description, validatedUrl, isMainFrame) => {
       const token = serviceNavigationToken;
       if (!isMainFrame || !token || !isCurrentServiceNavigation(view, token)) return;
+      if (validatedUrl && validatedUrl !== token.url) return;
+      pendingServiceDocumentPolicies.delete(viewWebContentsId);
       if (code === -3) return;
       clearServiceNavigationTimer();
       markServiceSurfaceFailure(
@@ -3619,11 +3845,14 @@ function attachServiceViewEvents(view: WebContentsView): void {
     },
   );
   view.webContents.on("destroyed", () => {
+    serviceDocumentPolicies.delete(viewWebContentsId);
+    pendingServiceDocumentPolicies.delete(viewWebContentsId);
+    serviceMainFrameRequestIds.delete(viewWebContentsId);
     // A renderer target can disappear without render-process-gone (for
     // example, when an external debugger closes an about:blank target). Keep
     // the active view identity check so retired candidates do not start a
     // second recovery transaction.
-    if (view !== serviceView || quitCleanupStarted) return;
+    if (view !== serviceView || quitCleanupStarted || expectedServiceViewRetirements.has(view)) return;
     markServiceSurfaceFailure(
       "desktop.service-view.renderer-gone",
       "process-gone",
@@ -3632,7 +3861,11 @@ function attachServiceViewEvents(view: WebContentsView): void {
     );
   });
   view.webContents.on("render-process-gone", (_event, details) => {
-    if (view !== serviceView || ownerWebContentsDestroyed(view)) return;
+    if (
+      view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || expectedServiceViewRetirements.has(view)
+    ) return;
     clearServiceNavigationTimer();
     markServiceSurfaceFailure(
       "desktop.service-view.renderer-gone",
@@ -3642,10 +3875,19 @@ function attachServiceViewEvents(view: WebContentsView): void {
     );
   });
   view.webContents.on("unresponsive", () => {
-    if (view !== serviceView || ownerWebContentsDestroyed(view) || serviceUnresponsiveTimer) return;
+    if (
+      view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || expectedServiceViewRetirements.has(view)
+      || serviceUnresponsiveTimer
+    ) return;
     serviceUnresponsiveTimer = setTimeout(() => {
       serviceUnresponsiveTimer = null;
-      if (view !== serviceView || ownerWebContentsDestroyed(view)) return;
+      if (
+        view !== serviceView
+        || ownerWebContentsDestroyed(view)
+        || expectedServiceViewRetirements.has(view)
+      ) return;
       markServiceSurfaceFailure(
         "desktop.service-view.unresponsive",
         "unresponsive",
@@ -3685,7 +3927,7 @@ async function createServiceViewForWindow(host: BrowserWindow): Promise<WebConte
     return view;
   } catch (error) {
     try {
-    closeOwnerWebContents(view);
+    closeServiceView(view);
     } catch {
       // The view may already be disposed while session setup is unwinding.
     }
@@ -3736,7 +3978,7 @@ async function recreateServiceView(): Promise<WebContentsView | null> {
     } catch {
       // The candidate may already have been detached during shutdown.
     }
-    closeOwnerWebContents(candidate);
+    closeServiceView(candidate);
   };
   try {
     const next = await createServiceViewForWindow(host);
@@ -3975,22 +4217,35 @@ function attachShellEvents(host: BrowserWindow, generation: number): void {
   host.webContents.on("destroyed", () => {
     // The BrowserWindow can retain its JS wrapper after the renderer target
     // has gone away. Recover only if this is still the visible shell.
-    if (host !== window || quitCleanupStarted) return;
+    if (host !== window || quitCleanupStarted || expectedShellRetirements.has(host)) return;
     markShellSurfaceFailure("desktop.shell.renderer-gone", "process-gone", {
       processReason: "abnormal-exit",
     });
   });
   host.webContents.on("render-process-gone", (_event, details) => {
-    if (host !== window || ownerWebContentsDestroyed(host)) return;
+    if (
+      host !== window
+      || ownerWebContentsDestroyed(host)
+      || expectedShellRetirements.has(host)
+    ) return;
     markShellSurfaceFailure("desktop.shell.renderer-gone", "process-gone", {
       processReason: classifyProcessReason(details.reason),
     });
   });
   host.webContents.on("unresponsive", () => {
-    if (host !== window || ownerWebContentsDestroyed(host) || shellUnresponsiveTimer) return;
+    if (
+      host !== window
+      || ownerWebContentsDestroyed(host)
+      || expectedShellRetirements.has(host)
+      || shellUnresponsiveTimer
+    ) return;
     shellUnresponsiveTimer = setTimeout(() => {
       shellUnresponsiveTimer = null;
-      if (host !== window || ownerWebContentsDestroyed(host)) return;
+      if (
+        host !== window
+        || ownerWebContentsDestroyed(host)
+        || expectedShellRetirements.has(host)
+      ) return;
       markShellSurfaceFailure("desktop.shell.unresponsive", "unresponsive", {
         processReason: "unresponsive",
       });
@@ -4068,8 +4323,16 @@ async function createWindow(replaceWindow: BrowserWindow | null = null): Promise
         event.preventDefault();
         return;
       }
-      if (host !== window || recreatingShell) return;
-      if (!activeAction || ["status", "logs"].includes(activeAction) || quitCleanupStarted) return;
+      if (host !== window || recreatingShell) {
+        markShellRetiringForHostClose(host);
+        markServiceViewRetiringForHostClose(host, capturedView);
+        return;
+      }
+      if (!activeAction || ["status", "logs"].includes(activeAction) || quitCleanupStarted) {
+        markShellRetiringForHostClose(host);
+        markServiceViewRetiringForHostClose(host, capturedView);
+        return;
+      }
       event.preventDefault();
       if (activeAction === "setup") {
         requestSetupCloseAfterCurrentStep();
@@ -4083,7 +4346,7 @@ async function createWindow(replaceWindow: BrowserWindow | null = null): Promise
     });
     host.on("closed", () => {
       try {
-        closeOwnerWebContents(capturedView);
+        closeServiceView(capturedView);
       } catch {
         // Closing a child after the host has gone away is best effort.
       }
@@ -4125,7 +4388,7 @@ async function createWindow(replaceWindow: BrowserWindow | null = null): Promise
       }
       recreatingShell = true;
       try {
-        if (replaceWindow && replaceWindow !== host && !replaceWindow.isDestroyed()) replaceWindow.destroy();
+        if (replaceWindow && replaceWindow !== host) destroyShell(replaceWindow);
       } finally {
         recreatingShell = false;
       }
@@ -4158,12 +4421,12 @@ async function createWindow(replaceWindow: BrowserWindow | null = null): Promise
       } catch {
         // The failed host may already have detached the view.
       }
-      closeOwnerWebContents(view);
+      closeServiceView(view);
     }
     if (!host.isDestroyed()) {
       recreatingShell = true;
       try {
-        host.destroy();
+        destroyShell(host);
       } finally {
         recreatingShell = false;
       }
@@ -4234,8 +4497,11 @@ function registerIpc(): void {
       () => wasFirstRun ? settingsStore.saveDraft(validated) : settingsStore.save(validated),
     );
     const serviceConfigurationChanged = previous.serviceUrl !== saved.serviceUrl || previous.distro !== saved.distro;
-    const staleServiceRecovery = serviceConfigurationChanged ? serviceRecoveryPromise : null;
-    const staleServiceLoad = serviceConfigurationChanged ? serviceLoadPromise : null;
+    const serviceSessionNetworkChanged = previous.networkMode !== saved.networkMode
+      || previous.proxyPort !== saved.proxyPort;
+    const servicePageConfigurationChanged = serviceConfigurationChanged || serviceSessionNetworkChanged;
+    const staleServiceRecovery = servicePageConfigurationChanged ? serviceRecoveryPromise : null;
+    const staleServiceLoad = servicePageConfigurationChanged ? serviceLoadPromise : null;
     if (
       previous.networkMode !== saved.networkMode
       || previous.proxyPort !== saved.proxyPort
@@ -4251,12 +4517,15 @@ function registerIpc(): void {
         message: `Clash Mixed 端口已从 ${previous.proxyPort} 改为 ${saved.proxyPort}；请执行“启动 / 恢复链路”应用并复测，客户端不会自动重建容器`,
       } satisfies ManagerEvent);
     }
-    if (serviceConfigurationChanged) {
+    if (servicePageConfigurationChanged) {
       serviceRuntimeEpoch += 1;
       serviceReloadAfterRecoveryEpoch = null;
       serviceNavigationGeneration += 1;
       serviceNavigationToken = null;
       clearServiceNavigationTimer();
+      serviceDocumentPolicies.clear();
+      pendingServiceDocumentPolicies.clear();
+      serviceMainFrameRequestIds.clear();
       incidentGate.reset();
       webSurfaceRecoveryGate.reset("service-view");
       clearServiceProbeTimers();
@@ -4272,6 +4541,31 @@ function registerIpc(): void {
       lastAccountHealth = null;
       lastSelfCheck = null;
       requestQualityState = { ...requestQualityState, status: "idle", message: "等待新环境的聚合请求质量检测" };
+    }
+    if (serviceSessionNetworkChanged) {
+      await staleServiceRecovery?.catch(() => undefined);
+      await staleServiceLoad?.catch(() => undefined);
+      const activeView = serviceView;
+      if (activeView && !ownerWebContentsDestroyed(activeView)) {
+        try {
+          await configureServiceSessionProxy(activeView.webContents.session);
+        } catch {
+          saved = await (wasFirstRun ? settingsStore.saveDraft({
+            ...saved,
+            networkMode: previous.networkMode,
+            proxyPort: previous.proxyPort,
+          }) : settingsStore.save({
+            ...saved,
+            networkMode: previous.networkMode,
+            proxyPort: previous.proxyPort,
+          }));
+          await configureServiceSessionProxy(activeView.webContents.session).catch(() => undefined);
+          send("desktop:event", {
+            type: "warning",
+            message: "网页网络设置应用失败，已恢复原网络模式和 Clash 端口；当前 Sub2API 服务和容器没有重建",
+          } satisfies ManagerEvent);
+        }
+      }
     }
     if (
       previous.serviceUrl !== saved.serviceUrl
@@ -4322,7 +4616,7 @@ function registerIpc(): void {
     if (!saved.autoStart) healthRecoverySuppressed = true;
     else if (wasFirstRun || !previous.autoStart || previous.distro !== saved.distro) healthRecoverySuppressed = false;
     if (!settingsStore.isFirstRun()) startHealthMonitor();
-    if (serviceConfigurationChanged && currentStatus.serviceReady && !quitCleanupStarted) {
+    if (servicePageConfigurationChanged && currentStatus.serviceReady && !quitCleanupStarted) {
       await staleServiceRecovery?.catch(() => undefined);
       await staleServiceLoad?.catch(() => undefined);
       if (!quitCleanupStarted && currentStatus.serviceReady) {
@@ -4375,6 +4669,14 @@ function registerIpc(): void {
       }, 0);
     }
     updateServiceVisibility();
+  });
+  ipcMain.handle("desktop:safeTestCloseWindow", (event) => {
+    assertTrustedRenderer(event);
+    if (!SAFE_TEST_MODE) throw new Error("desktop-safe-test-only");
+    const host = window;
+    setTimeout(() => {
+      if (host && !host.isDestroyed()) host.close();
+    }, 0);
   });
   ipcMain.handle("desktop:recoverServicePage", (event) => {
     assertTrustedRenderer(event);

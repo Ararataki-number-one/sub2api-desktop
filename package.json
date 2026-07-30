@@ -1,6 +1,6 @@
 {
   "name": "sub2api-desktop",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "description": "Lightweight unofficial Windows desktop manager for Sub2API in WSL",
   "author": "ZQY",

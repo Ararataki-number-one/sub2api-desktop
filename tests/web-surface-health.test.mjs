@@ -10,7 +10,7 @@ const {
   sanitizeWebSurfaceEvidence,
 } = await import("../dist-electron/web-surface-health.js");
 
-test("render probes keep loading pending and classify complete documents without reading content", () => {
+test("render probes accept an interactive visible SPA before optional resources finish", () => {
   assert.deepEqual(classifyRenderProbe({
     readyState: "loading",
     bodyPresent: true,
@@ -23,24 +23,28 @@ test("render probes keep loading pending and classify complete documents without
     elementCountBucket: "5+",
     firstContentfulPaintObserved: true,
   });
+  assert.equal(classifyRenderProbe({
+    readyState: "interactive",
+    bodyPresent: true,
+    elementCount: 1,
+    firstContentfulPaintObserved: true,
+  }).state, "healthy");
 
-  for (const elementCount of [0, 1, 4]) {
-    const result = classifyRenderProbe({
+  for (const elementCount of [1, 4, 5]) {
+    assert.equal(classifyRenderProbe({
       readyState: "complete",
       bodyPresent: true,
       elementCount,
       firstContentfulPaintObserved: false,
-    });
-    assert.equal(result.state, "suspected-blank");
-    assert.equal(result.elementCountBucket, elementCount === 0 ? "0" : "1-4");
+    }).state, "healthy");
   }
 
   assert.equal(classifyRenderProbe({
-    readyState: "complete",
+    readyState: "unknown",
     bodyPresent: true,
     elementCount: 5,
     firstContentfulPaintObserved: false,
-  }).state, "healthy");
+  }).state, "pending");
   assert.equal(classifyRenderProbe({
     readyState: "complete",
     bodyPresent: true,
@@ -74,6 +78,12 @@ test("render probe normalization rejects invented DOM metadata", () => {
 });
 
 test("shell marker only accepts a currently populated desktop root", () => {
+  assert.equal(classifyShellRenderProbe({
+    readyState: "loading",
+    bodyPresent: true,
+    elementCount: 5,
+    firstContentfulPaintObserved: true,
+  }).state, "pending");
   assert.equal(classifyShellRenderProbe({
     readyState: "complete",
     bodyPresent: true,

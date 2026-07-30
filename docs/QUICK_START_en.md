@@ -1,10 +1,10 @@
-# Sub2API Desktop 0.6.1 Quick Start
+# Sub2API Desktop 0.6.2 Quick Start
 
 > [!IMPORTANT]
 > Sub2API Desktop is an independent community client. It is not an official Sub2API project and does not represent the Sub2API maintainers. Report client and package issues at <https://github.com/Ararataki-number-one/sub2api-desktop>.
 
 > [!WARNING]
-> Version 0.6.1 is an unsigned test build, so Windows may show an unknown-publisher SmartScreen warning. Download only from this repository's GitHub Releases and verify `SHA256SUMS.txt` first. SHA-256 verifies file identity but is not an Authenticode publisher signature. Desktop-client self-update remains disabled.
+> Version 0.6.2 is an unsigned test build, so Windows may show an unknown-publisher SmartScreen warning. Download only from this repository's GitHub Releases and verify `SHA256SUMS.txt` first. SHA-256 verifies file identity but is not an Authenticode publisher signature. Desktop-client self-update remains disabled.
 
 The client displays the original Sub2API web UI; it does not contain Codex or chat features. It prepares, starts, updates, and diagnoses the local Sub2API service. When the upstream web UI changes, the client displays that updated UI directly.
 
@@ -12,11 +12,11 @@ The client displays the original Sub2API web UI; it does not contain Codex or ch
 
 Supported baseline: Windows 10 2004 (build 19041) or newer, x64, available hardware virtualization, sufficient disk space, and working network access. Managed setup uses official Ubuntu 24.04 and Docker Engine inside WSL2. It does not install Docker Desktop.
 
-1. Download `Sub2API-Desktop-Setup-0.6.1-x64.exe` from [GitHub Releases](https://github.com/Ararataki-number-one/sub2api-desktop/releases). Setup is recommended for normal use; Portable is available when installation is not wanted.
+1. Download `Sub2API-Desktop-Setup-0.6.2-x64.exe` from [GitHub Releases](https://github.com/Ararataki-number-one/sub2api-desktop/releases). Setup is recommended for normal use; Portable is available when installation is not wanted.
 2. Verify the SHA-256 in the download directory:
 
    ```powershell
-   Get-FileHash .\Sub2API-Desktop-Setup-0.6.1-x64.exe -Algorithm SHA256
+   Get-FileHash .\Sub2API-Desktop-Setup-0.6.2-x64.exe -Algorithm SHA256
    ```
 
    It must exactly match the same Release's `SHA256SUMS.txt`.
@@ -108,6 +108,8 @@ First check whether the top toolbar is still visible:
 - If the entire window is blank, including the toolbar, press `Alt` to show the application menu and select **Reload client interface**. The menu also offers **Recover Sub2API page (keep sign-in)**.
 
 Recovery first reloads without cache. If needed, it clears only the HTTP cache, CacheStorage, and Service Worker data, then recreates the web view with the same persistent session. It does not clear cookies, localStorage, or IndexedDB, so sign-in and web data are preserved. Page recovery does not restart WSL, Docker, PostgreSQL, Redis, or Sub2API and does not change accounts, databases, or configuration.
+
+Version 0.6.2 also fixes the false “Sub2API is ready but the page never opens” state. Once the Vue management page reaches interactive DOM readiness and has visible content, the client shows it even if an optional resource is still loading. External HTTPS resources that Chromium permits under each document's applicable CSP are no longer unconditionally blocked; in Clash mode they use the configured Mixed port while local Sub2API requests remain direct. Changing the network mode or port reloads only the web session and preserves sign-in, containers, and the database.
 
 If automatic and manual recovery both fail, use **Run read-only check again** and **Export AI support bundle** on the recovery card. A stopped Sub2API service, lost network access, or an operating-system/GPU-driver problem may still require the separate action reported by self-check, so page recovery cannot guarantee a fix for every blank-window cause.
 

@@ -237,10 +237,13 @@ function elementCountBucket(value: unknown): WebSurfaceElementCountBucket {
 }
 
 /**
- * Classifies only paint/DOM metadata. Loading and interactive documents remain
- * pending; a complete document needs a body and at least five live elements to
- * be considered healthy. Paint timing is retained only as metadata because an
- * earlier paint entry remains present even after an SPA later clears its DOM.
+ * Classifies only paint/DOM metadata. A loading document remains pending.
+ * Interactive or complete documents need a body and at least one visible
+ * element to be considered healthy. The desktop display layer should show a
+ * sparse official page, loading skeleton, or visible server error instead of
+ * hiding it behind an endless recovery screen. Paint timing is retained only
+ * as metadata because an earlier paint entry remains present even after an SPA
+ * later clears its DOM.
  */
 export function classifyRenderProbe(value: unknown): RenderProbeClassification {
   const source = objectValue(value);
@@ -252,11 +255,15 @@ export function classifyRenderProbe(value: unknown): RenderProbeClassification {
   );
 
   let state: RenderProbeClassification["state"] = "pending";
-  if (readyState === "complete") {
-    state = bodyPresent === true && bucket === "5+"
-      ? "healthy"
-      : "suspected-blank";
-  }
+  // DOM readiness remains mandatory, but one genuinely visible rectangle is
+  // enough to prove that the page is not blank. Content quality and runtime
+  // health are diagnosed separately and must not be inferred from DOM density.
+  if (
+    bodyPresent === true
+    && (bucket === "1-4" || bucket === "5+")
+    && (readyState === "interactive" || readyState === "complete")
+  ) state = "healthy";
+  else if (readyState === "complete") state = "suspected-blank";
 
   return Object.freeze({
     state,
@@ -277,8 +284,7 @@ export function classifyShellRenderProbe(value: unknown): RenderProbeClassificat
   const source = objectValue(value);
   const marker = ownDataValue(source, "desktopSurfaceState");
   if (
-    classification.readyState === "complete"
-    && classification.bodyPresent === true
+    classification.bodyPresent === true
     && classification.elementCountBucket !== "0"
     && classification.elementCountBucket !== "unknown"
     && marker === "ready"
@@ -286,7 +292,10 @@ export function classifyShellRenderProbe(value: unknown): RenderProbeClassificat
     return Object.freeze({ ...classification, state: "healthy" });
   }
   if (marker === "fatal") return Object.freeze({ ...classification, state: "suspected-blank" });
-  return classification;
+  return Object.freeze({
+    ...classification,
+    state: classification.readyState === "complete" ? "suspected-blank" : "pending",
+  });
 }
 
 const SERVICE_RECOVERY_STAGES = Object.freeze([

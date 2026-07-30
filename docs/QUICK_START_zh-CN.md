@@ -1,10 +1,10 @@
-# Sub2API Desktop 0.6.1 快速开始
+# Sub2API Desktop 0.6.2 快速开始
 
 > [!IMPORTANT]
 > Sub2API Desktop 是独立的社区客户端，不是 Sub2API 官方项目，也不代表 Sub2API 上游维护者。客户端与发行包问题请提交到 <https://github.com/Ararataki-number-one/sub2api-desktop>。
 
 > [!WARNING]
-> 0.6.1 是未签名测试构建，Windows 可能显示 SmartScreen“未知发布者”。只从本仓库的 GitHub Releases 下载，并先核对 `SHA256SUMS.txt`。SHA-256 能验证下载文件是否一致，但不能代替 Authenticode 发布者签名。桌面客户端自身自动更新仍未启用。
+> 0.6.2 是未签名测试构建，Windows 可能显示 SmartScreen“未知发布者”。只从本仓库的 GitHub Releases 下载，并先核对 `SHA256SUMS.txt`。SHA-256 能验证下载文件是否一致，但不能代替 Authenticode 发布者签名。桌面客户端自身自动更新仍未启用。
 
 客户端显示 Sub2API 原网页，不包含 Codex 或聊天功能。它负责准备、启动、更新和检查本机 Sub2API；Sub2API 上游网页更新后，客户端会直接显示新版网页。
 
@@ -12,11 +12,11 @@
 
 适用环境：Windows 10 2004（内部版本 19041）或更高版本、x64 处理器、可用的硬件虚拟化、足够磁盘空间和正常网络。自动配置使用 WSL2 内的官方 Ubuntu 24.04 与 Docker Engine，不安装 Docker Desktop。
 
-1. 从 [GitHub Releases](https://github.com/Ararataki-number-one/sub2api-desktop/releases) 下载 `Sub2API-Desktop-Setup-0.6.1-x64.exe`。日常使用建议选 Setup；不想安装时可选 Portable。
+1. 从 [GitHub Releases](https://github.com/Ararataki-number-one/sub2api-desktop/releases) 下载 `Sub2API-Desktop-Setup-0.6.2-x64.exe`。日常使用建议选 Setup；不想安装时可选 Portable。
 2. 在下载目录核对 SHA-256：
 
    ```powershell
-   Get-FileHash .\Sub2API-Desktop-Setup-0.6.1-x64.exe -Algorithm SHA256
+   Get-FileHash .\Sub2API-Desktop-Setup-0.6.2-x64.exe -Algorithm SHA256
    ```
 
    结果应与同一 Release 的 `SHA256SUMS.txt` 完全一致。
@@ -108,6 +108,8 @@ manifest.json   两个载荷文件的 SHA-256 清单
 - 整个窗口都是空白，连工具栏也没有：按一次 `Alt` 显示应用菜单，然后选择“重新加载客户端界面”；也可以从菜单选择“恢复 Sub2API 页面（保留登录）”。
 
 恢复会先尝试忽略缓存刷新；仍然空白时，只清理网页 HTTP 缓存、CacheStorage 与 Service Worker，最后用同一登录会话重建网页视图。它不会清除 Cookie、localStorage 或 IndexedDB，不会退出登录，也不会修改账号、数据库或配置。页面恢复不会重启 WSL、Docker、PostgreSQL、Redis 或 Sub2API。
+
+0.6.2 也修复了“状态显示 Sub2API 已就绪，但网页一直进不去”的误判。Vue 管理页进入 DOM 可交互状态并出现可见内容后，即使可选资源仍在加载，客户端也会正常显示。由 Chromium 按各页面自身适用 CSP 判定可以加载的外部 HTTPS 资源不再被无条件拦截；Clash 模式下它们走设置中的 Mixed 端口，本机 Sub2API 请求仍保持直连。修改网络模式或端口只会重新加载网页会话，不会清除登录、重建容器或修改数据库。
 
 如果自动和手动恢复都没有成功，使用恢复卡中的“重新只读检测”与“导出 AI 维修包”。Sub2API 服务不可用、断网、系统或显卡驱动故障仍可能需要按自检结果另行处理，因此页面恢复不能保证解决所有空白情况。
 

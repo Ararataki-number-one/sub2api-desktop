@@ -36,6 +36,7 @@ const api = {
   reloadService: (): Promise<void> => ipcRenderer.invoke("desktop:reloadService"),
   rendererReady: (state: "ready" | "fatal" = "ready"): Promise<void> =>
     ipcRenderer.invoke("desktop:rendererReady", state),
+  safeTestCloseWindow: (): Promise<void> => ipcRenderer.invoke("desktop:safeTestCloseWindow"),
   recoverServicePage: (): Promise<WebSurfaceRecoveryResult> => ipcRenderer.invoke("desktop:recoverServicePage"),
   checkOfficialRelease: (force = false): Promise<VerifiedUpstreamRelease> =>
     ipcRenderer.invoke("desktop:officialRelease", force),

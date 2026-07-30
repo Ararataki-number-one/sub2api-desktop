@@ -51,7 +51,7 @@ test("same-document service navigation is ignored before resetting blank-page st
   }
 });
 
-test("changing the service configuration invalidates old navigation and reloads the new endpoint", () => {
+test("changing the service endpoint or page proxy invalidates old navigation and reloads", () => {
   const loadService = topLevelFunctionSource("loadService");
   assert.match(loadService, /const requestEpoch\s*=\s*serviceRuntimeEpoch/);
   assert.match(loadService, /requestEpoch\s*!==\s*serviceRuntimeEpoch/);
@@ -62,6 +62,10 @@ test("changing the service configuration invalidates old navigation and reloads 
   assert.ok(saveStart >= 0 && saveEnd > saveStart, "settings save handler is missing");
   const save = mainSource.slice(saveStart, saveEnd);
   assert.match(save, /const serviceConfigurationChanged\s*=\s*previous\.serviceUrl\s*!==\s*saved\.serviceUrl/);
+  assert.match(save, /const serviceSessionNetworkChanged\s*=\s*previous\.networkMode\s*!==\s*saved\.networkMode/);
+  assert.match(save, /previous\.proxyPort\s*!==\s*saved\.proxyPort/);
+  assert.match(save, /const servicePageConfigurationChanged\s*=\s*serviceConfigurationChanged\s*\|\|\s*serviceSessionNetworkChanged/);
+  assert.match(save, /configureServiceSessionProxy\(activeView\.webContents\.session\)/);
   assert.match(save, /serviceRuntimeEpoch\s*\+=\s*1/);
   assert.match(save, /serviceNavigationGeneration\s*\+=\s*1/);
   assert.match(save, /serviceNavigationToken\s*=\s*null/);
@@ -69,6 +73,67 @@ test("changing the service configuration invalidates old navigation and reloads 
   const reload = save.lastIndexOf("await loadService(true)");
   assert.ok(reload >= 0, "changed service configuration must force a service reload");
   assert.match(save.slice(Math.max(0, reload - 240), reload + 80), /currentStatus\.serviceReady/);
+});
+
+test("the shared service session keeps loopback direct and routes official external assets through Clash", () => {
+  const proxy = topLevelFunctionSource("serviceSessionProxyConfiguration");
+  const applyProxy = topLevelFunctionSource("configureServiceSessionProxy");
+  const configure = topLevelFunctionSource("configureServiceSession");
+
+  assert.match(proxy, /networkMode\s*!==\s*"clash"[\s\S]*?config:\s*\{\s*mode:\s*"direct"/);
+  assert.match(proxy, /mode:\s*"fixed_servers"/);
+  assert.match(proxy, /proxyRules:\s*`127\.0\.0\.1:\$\{settings\.proxyPort\}`/);
+  assert.match(proxy, /proxyBypassRules:\s*"<local>"/);
+  assert.match(applyProxy, /serviceSessionProxyFingerprints\.get\(serviceSession\)/);
+  assert.match(applyProxy, /serviceSessionProxyQueues\.get\(serviceSession\)/);
+  assert.match(applyProxy, /previousTask\.catch\(\(\) => undefined\)\.then/);
+  assert.match(applyProxy, /serviceSession\.setProxy\(config\)/);
+  assert.match(applyProxy, /serviceSession\.closeAllConnections\(\)/);
+  assert.match(configure, /configuredServiceSessions\.has\(serviceSession\)/);
+  assert.match(configure, /configuredServiceSessions\.add\(serviceSession\)/);
+  assert.match(configure, /webRequest\.onHeadersReceived\(/);
+  assert.match(configure, /webRequest\.onBeforeRequest\(/);
+});
+
+test("service CSP metadata is bound to the exact current main-frame request", () => {
+  const configure = topLevelFunctionSource("configureServiceSession");
+  const beforeRequest = configure.indexOf("webRequest.onBeforeRequest");
+  const bindRequest = configure.indexOf(
+    "serviceMainFrameRequestIds.set(details.webContentsId, details.id)",
+    beforeRequest,
+  );
+  assert.ok(beforeRequest >= 0 && bindRequest > beforeRequest);
+
+  assert.match(
+    configure,
+    /serviceMainFrameRequestIds\.get\(details\.webContentsId\)\s*===\s*details\.id/,
+  );
+  assert.match(
+    configure,
+    /details\.statusCode\s*===\s*304[\s\S]*?headers\.length\s*>\s*0[\s\S]*?createServiceDocumentPolicy\(/,
+  );
+  assert.doesNotMatch(configure, /createCachedServiceDocumentPolicy/);
+  assert.match(configure, /details\.statusCode\s*>=\s*200\s*&&\s*details\.statusCode\s*<\s*300/);
+  assert.match(configure, /createServiceDocumentPolicy\(details\.url,\s*headers\)/);
+  assert.match(configure, /const intermediateRedirect\s*=\s*details\.statusCode\s*>=\s*300/);
+  assert.match(configure, /if\s*\(!intermediateRedirect\)/);
+  assert.match(configure, /pendingServiceDocumentPolicies\.set\(details\.webContentsId/);
+  assert.match(configure, /pendingServiceDocumentPolicies\.has\(details\.webContentsId\)/);
+  const commit = topLevelFunctionSource("commitPendingServiceDocumentPolicy");
+  assert.match(commit, /serviceMainFrameRequestIds\.get\(webContentsId\)\s*!==\s*pending\.requestId/);
+  assert.match(commit, /sameServiceDocumentUrl\(pending\.documentUrl,\s*documentUrl\)/);
+  assert.match(commit, /serviceDocumentPolicies\.set\(webContentsId,\s*pending\.policy\)/);
+  assert.match(commit, /serviceDocumentPolicies\.delete\(webContentsId\)/);
+  assert.match(commit, /pendingServiceDocumentPolicies\.delete\(webContentsId\)/);
+  assert.match(
+    topLevelFunctionSource("clearServiceDocumentState"),
+    /serviceMainFrameRequestIds\.delete\(view\.webContents\.id\)/,
+  );
+  const beforeRequestSource = configure.slice(beforeRequest);
+  assert.match(beforeRequestSource, /const localMainFrame\s*=[^;]+isLocalServiceUrl\(details\.url\)/);
+  assert.match(beforeRequestSource, /if\s*\(localMainFrame\s*&&\s*details\.webContentsId\s*!==\s*undefined\)/);
+  const bindingBlock = /if\s*\(localMainFrame[\s\S]*?^\s*\}/m.exec(beforeRequestSource)?.[0] || "";
+  assert.doesNotMatch(bindingBlock, /serviceDocumentPolicies\.delete/);
 });
 
 test("main-frame service navigation has a bounded timeout that every terminal path clears", () => {
@@ -90,18 +155,24 @@ test("main-frame service navigation has a bounded timeout that every terminal pa
     assert.ok(start >= 0 && end > start, `${eventName} handler region is missing`);
     return events.slice(start, end);
   };
-  const didStart = eventRegion("did-start-navigation", "did-finish-load");
-  const didFinish = eventRegion("did-finish-load", "did-fail-load");
+  const didStart = eventRegion("did-start-navigation", "dom-ready");
+  const didFinish = eventRegion("did-finish-load", "did-navigate-in-page");
   const didFail = eventRegion("did-fail-load", "render-process-gone");
   const rendererGone = eventRegion("render-process-gone", "unresponsive");
+  const readyStart = events.indexOf("const acceptCurrentMainDocument");
+  const readyEnd = events.indexOf("view.webContents.setWindowOpenHandler", readyStart);
+  assert.ok(readyStart >= 0 && readyEnd > readyStart, "main-document readiness helper is missing");
+  const ready = events.slice(readyStart, readyEnd);
 
   assert.match(didStart, /clearServiceNavigationTimer\(\)/);
   assert.match(didStart, /serviceNavigationTimer\s*=\s*setTimeout\(/);
   assert.match(didStart, /markServiceSurfaceFailure\([\s\S]*?desktop\.service-view\.navigation-failed/);
   assert.match(didStart, /netErrorClass:\s*"timeout"/);
   assert.match(didStart, /SERVICE_NAVIGATION_TIMEOUT_MS/);
+  assert.match(ready, /clearServiceNavigationTimer\(\)/);
+  assert.match(didFinish, /acceptCurrentMainDocument\("complete"\)/);
+  assert.doesNotMatch(didFinish, /isLoadingMainFrame/);
   for (const [name, source] of [
-    ["did-finish-load", didFinish],
     ["did-fail-load", didFail],
     ["render-process-gone", rendererGone],
   ]) {
@@ -126,15 +197,29 @@ test("service view keeps its persistent login partition and validates rendering 
   assert.match(mainSource, /const SERVICE_PARTITION\s*=\s*"persist:sub2api-web"/);
   assert.match(createView, /new WebContentsView\(/);
   assert.match(createView, /partition:\s*SERVICE_PARTITION/);
+  assert.match(events, /webContents\.on\(\s*"dom-ready"[\s\S]*?acceptCurrentMainDocument\("interactive"\)/);
   assert.match(events, /webContents\.on\(\s*"did-finish-load"/);
-  assert.match(events, /scheduleServiceSurfaceValidation\(view,\s*serviceNavigationGeneration,\s*"initial-load"\)/);
-
-  const didFinish = /webContents\.on\(\s*"did-finish-load",\s*\(\)\s*=>\s*\{([\s\S]*?)^\s*\}\);/m.exec(events);
-  assert.ok(didFinish, "service did-finish-load handler is missing");
-  assert.doesNotMatch(didFinish[1], /serviceLoaded\s*=\s*true/);
+  assert.match(events, /scheduleServiceSurfaceValidation\(view,\s*navigationGeneration,\s*"initial-load"\)/);
+  assert.doesNotMatch(events, /did-finish-load"[\s\S]{0,160}?serviceLoaded\s*=\s*true/);
 
   assert.match(visibility, /shellRendererReady/);
   assert.match(visibility, /webSurfaceUiState\.state\s*===\s*"ready"/);
+});
+
+test("recovery accepts DOM readiness without waiting forever for optional resources", () => {
+  const wait = topLevelFunctionSource("waitForServiceNavigation");
+  assert.match(wait, /contents\.on\("dom-ready",\s*onReady\)/);
+  assert.match(wait, /contents\.on\("did-finish-load",\s*onReady\)/);
+  assert.match(wait, /contents\.on\("will-redirect",\s*onStart\)/);
+  assert.match(wait, /removeListener\("dom-ready",\s*onReady\)/);
+  assert.match(wait, /removeListener\("did-finish-load",\s*onReady\)/);
+  assert.match(wait, /removeListener\("will-redirect",\s*onStart\)/);
+  assert.doesNotMatch(wait, /contents\.once\("did-stop-loading"/);
+  assert.doesNotMatch(wait, /isLoadingMainFrame/);
+  assert.match(wait, /!\s*isLocalServiceUrl\(url\)/);
+  assert.doesNotMatch(wait, /serviceNavigationToken\s*!==\s*expectedToken/);
+  assert.match(wait, /!\s*validatedUrl\s*\|\|\s*validatedUrl\s*===\s*expectedToken\.url/);
+  assert.match(wait, /isCurrentServiceNavigation\(view,\s*expectedToken\)/);
 });
 
 test("same-document navigation and the 60-second monitor revalidate without hiding a healthy service view", () => {
@@ -298,7 +383,7 @@ test("failed shell replacement restores every previous global before disposing t
     createWindow.indexOf('throw new Error("desktop-shell-replacement-not-healthy")', readiness),
   ].filter((index) => index >= 0);
   const rejectNotReady = rejectionCandidates.length ? Math.min(...rejectionCandidates) : -1;
-  const destroyPrevious = createWindow.indexOf("replaceWindow.destroy()", readiness);
+  const destroyPrevious = createWindow.indexOf("destroyShell(replaceWindow)", readiness);
   assert.ok(readiness >= 0 && rejectNotReady > readiness && destroyPrevious > rejectNotReady);
 
   const catchStart = createWindow.indexOf("} catch (error)");
@@ -316,8 +401,8 @@ test("failed shell replacement restores every previous global before disposing t
     assert.ok(index >= 0, `failed replacement does not restore: ${restoration}`);
     return index;
   });
-  const disposeView = catchBlock.indexOf("closeOwnerWebContents(view)");
-  const disposeHost = catchBlock.indexOf("host.destroy()");
+  const disposeView = catchBlock.indexOf("closeServiceView(view)");
+  const disposeHost = catchBlock.indexOf("destroyShell(host)");
   assert.ok(disposeView > Math.max(...restorationIndexes));
   assert.ok(disposeHost > Math.max(...restorationIndexes));
   assert.match(catchBlock, /updateServiceVisibility\(\)/);
@@ -657,7 +742,25 @@ test("destroyed renderer targets trigger recovery only for the active surface", 
   const serviceDestroyed = serviceEvents.slice(serviceStart, serviceEnd);
   assert.match(serviceDestroyed, /view\s*!==\s*serviceView/);
   assert.match(serviceDestroyed, /quitCleanupStarted/);
+  assert.match(serviceDestroyed, /expectedServiceViewRetirements\.has\(view\)/);
   assert.match(serviceDestroyed, /desktop\.service-view\.renderer-gone/);
+  assert.match(serviceEvents, /render-process-gone[\s\S]*?expectedServiceViewRetirements\.has\(view\)/);
+  assert.match(topLevelFunctionSource("closeServiceView"), /markServiceViewRetiring\(view\)/);
+  assert.match(topLevelFunctionSource("closeServiceView"), /clearServiceDocumentState\(view\)/);
+  assert.doesNotMatch(
+    topLevelFunctionSource("markServiceViewRetiring"),
+    /serviceDocumentPolicies|serviceMainFrameRequestIds/,
+  );
+  assert.match(
+    topLevelFunctionSource("markServiceViewRetiringForHostClose"),
+    /expectedServiceViewRetirements\.delete\(view\)/,
+  );
+  const unresponsiveStart = serviceEvents.indexOf('webContents.on("unresponsive"');
+  const responsiveStart = serviceEvents.indexOf('webContents.on("responsive"', unresponsiveStart);
+  assert.ok(unresponsiveStart >= 0 && responsiveStart > unresponsiveStart);
+  const unresponsive = serviceEvents.slice(unresponsiveStart, responsiveStart);
+  const retirementChecks = unresponsive.match(/expectedServiceViewRetirements\.has\(view\)/g) || [];
+  assert.ok(retirementChecks.length >= 2, "retirement must suppress both immediate and delayed hang reports");
 
   const shellStart = shellEvents.indexOf('webContents.on("destroyed"');
   const shellEnd = shellEvents.indexOf('webContents.on("render-process-gone"', shellStart);
@@ -665,7 +768,14 @@ test("destroyed renderer targets trigger recovery only for the active surface", 
   const shellDestroyed = shellEvents.slice(shellStart, shellEnd);
   assert.match(shellDestroyed, /host\s*!==\s*window/);
   assert.match(shellDestroyed, /quitCleanupStarted/);
+  assert.match(shellDestroyed, /expectedShellRetirements\.has\(host\)/);
   assert.match(shellDestroyed, /desktop\.shell\.renderer-gone/);
+  assert.match(shellEvents, /render-process-gone[\s\S]*?expectedShellRetirements\.has\(host\)/);
+  assert.match(topLevelFunctionSource("destroyShell"), /expectedShellRetirements\.add\(host\)/);
+  assert.match(
+    topLevelFunctionSource("markShellRetiringForHostClose"),
+    /expectedShellRetirements\.delete\(host\)/,
+  );
 });
 
 test("blank-window recovery remains reachable from the native application menu", () => {
