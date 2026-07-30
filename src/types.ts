@@ -169,11 +169,26 @@ export interface SaveSettingsResult {
   preflight: PreflightResult | null;
 }
 
+export interface WebSurfaceUiState {
+  surface: "service-view";
+  state: "idle" | "loading" | "ready" | "recovering" | "blank" | "failed";
+  failureCode: string | null;
+  recoveryAttempt: number;
+  canRecover: boolean;
+  updatedAt: string;
+}
+
+export interface WebSurfaceRecoveryResult {
+  recovered: boolean;
+  state: WebSurfaceUiState;
+}
+
 export interface BootstrapData {
   appVersion: string;
   settings: DesktopSettings;
   status: RuntimeStatus;
   serviceVisible: boolean;
+  webSurface: WebSurfaceUiState;
   safeTestMode: boolean;
   firstRun: boolean;
   settingsRecovered: boolean;
@@ -440,7 +455,7 @@ export interface DiagnosticReportResult {
   bytes?: number;
 }
 
-export type DiagnosticReportScope = "latest" | "conversation" | "setup" | "request-quality";
+export type DiagnosticReportScope = "latest" | "conversation" | "setup" | "request-quality" | "web-surface";
 
 export interface DesktopBridge {
   bootstrap(): Promise<BootstrapData>;
@@ -461,6 +476,9 @@ export interface DesktopBridge {
   restoreBackup(id: string): Promise<ActionResult>;
   setOverlay(visible: boolean): Promise<void>;
   reloadService(): Promise<void>;
+  rendererReady(state?: "ready" | "fatal"): Promise<void>;
+  safeTestCloseWindow(): Promise<void>;
+  recoverServicePage(): Promise<WebSurfaceRecoveryResult>;
   checkOfficialRelease(force?: boolean): Promise<VerifiedUpstreamRelease>;
   recheckRequestQuality(): Promise<RequestQualityState>;
   openDiagnosticDirectory(): Promise<void>;
@@ -468,6 +486,7 @@ export interface DesktopBridge {
   onStatus(callback: (status: RuntimeStatus) => void): () => void;
   onManagerEvent(callback: (event: ManagerEvent) => void): () => void;
   onViewState(callback: (visible: boolean) => void): () => void;
+  onWebSurfaceState(callback: (state: WebSurfaceUiState) => void): () => void;
   onRequestQuality(callback: (state: RequestQualityState) => void): () => void;
   onSelfCheckProgress(callback: (progress: SelfCheckProgress) => void): () => void;
   onSelfCheckResult(callback: (result: SelfCheckRun) => void): () => void;

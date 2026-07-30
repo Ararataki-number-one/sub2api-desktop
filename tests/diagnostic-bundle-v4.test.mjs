@@ -97,6 +97,48 @@ function unsafeInput() {
       image: { version: "0.6.0", digest: `sha256:${"e".repeat(64)}`, revision: commit },
       userPath: "C:\\Users\\Alice\\secret",
     },
+    webSurface: {
+      schemaVersion: 99,
+      surface: "service-view",
+      state: "suspected-blank",
+      originClass: "local-service",
+      readyState: "complete",
+      netErrorClass: "none",
+      processReason: "none",
+      bodyPresent: true,
+      elementCountBucket: "1-4",
+      firstContentfulPaintObserved: false,
+      frontend: {
+        schemaVersion: 99,
+        visibilityState: "visible",
+        viewportUsable: true,
+        appRootPresent: true,
+        frameworkMountObserved: true,
+        appRootNodeCountBucket: "1-4",
+        appRootElementCountBucket: "1-4",
+        moduleScriptCountBucket: "1-4",
+        sameOriginModuleScriptCountBucket: "1-4",
+        consoleMessage: "frontend-console-secret",
+        scriptUrl: "https://cdn.example.invalid/app.js?token=frontend-secret",
+      },
+      blockedResourceCounts: {
+        script: 2,
+        xhr: 1,
+        websocket: 0,
+        subframe: 0,
+        other: 3,
+        blockedUrl: "https://cdn.example.invalid/app.js?token=blocked-url-query-secret",
+      },
+      recoveryStage: "spa-route-nudge",
+      recoveryResult: "failed",
+      url: "http://127.0.0.1:8080/admin/ops?token=web-url-query-secret",
+      domText: "网页正文-绝不能导出",
+      html: "<main>DOM HTML must never survive</main>",
+      token: "web-surface-token-secret",
+      cookie: "session=web-surface-cookie-secret",
+      consoleError: "console-error-secret",
+      localUserPath: "C:\\Users\\WebSurfaceSecret\\AppData",
+    },
     conversationFailure: {
       observedAt: "2026-07-22T01:02:03.000Z",
       endpointClass: "responses",
@@ -156,9 +198,75 @@ test("snapshot is a strict metadata-only allowlist and classifies a 503 conversa
   assert.equal(snapshot.runtime.wslVersion, "2.4.13.0");
   assert.equal(snapshot.runtime.systemDriveFreeBytes, 20 * 1024 ** 3);
   assert.equal(snapshot.runtime.userDataDriveFreeBytes, 18 * 1024 ** 3);
+  assert.deepEqual(snapshot.webSurface, {
+    schemaVersion: 1,
+    surface: "service-view",
+    state: "suspected-blank",
+    originClass: "local-service",
+    readyState: "complete",
+    netErrorClass: "none",
+    processReason: "none",
+    bodyPresent: true,
+    elementCountBucket: "1-4",
+    firstContentfulPaintObserved: false,
+    frontend: {
+      schemaVersion: 1,
+      visibilityState: "visible",
+      viewportUsable: true,
+      appRootPresent: true,
+      frameworkMountObserved: true,
+      appRootNodeCountBucket: "1-4",
+      appRootElementCountBucket: "1-4",
+      moduleScriptCountBucket: "1-4",
+      sameOriginModuleScriptCountBucket: "1-4",
+    },
+    blockedResourceCounts: { script: 2, xhr: 1, websocket: 0, subframe: 0, other: 3 },
+    recoveryStage: "spa-route-nudge",
+    recoveryResult: "failed",
+  });
   assert.deepEqual(snapshot.allowedRepairActions, ["run-full-self-check", "export-support-bundle", "restart-docker-engine"]);
   assert.equal(Object.hasOwn(snapshot.accountPool, "accounts"), false);
   assert.equal(Object.hasOwn(snapshot.runtime, "userPath"), false);
+});
+
+test("webSurface is an optional additive v4 field read only from its exact key", () => {
+  const options = { appVersion: "0.6.0", platform: "win32", architecture: "x64" };
+  const legacy = sanitizeDiagnosticSnapshotV4({
+    webSurfaceEvidence: {
+      surface: "service-view",
+      state: "suspected-blank",
+    },
+  }, options);
+  assert.equal(Object.hasOwn(legacy, "webSurface"), false);
+  assert.doesNotMatch(buildDiagnosticBundleV4(legacy, options).report, /网页显示层证据/);
+
+  const explicitNull = sanitizeDiagnosticSnapshotV4({ webSurface: null }, options);
+  assert.equal(Object.hasOwn(explicitNull, "webSurface"), true);
+  assert.equal(explicitNull.webSurface, null);
+
+  const rejected = sanitizeDiagnosticSnapshotV4({
+    triggerCode: "desktop.service-view.blank-after-load",
+    webSurface: {
+      surface: "forged-surface",
+      url: "http://127.0.0.1:8080/?token=must-not-survive",
+    },
+  }, options);
+  assert.equal(rejected.webSurface, null);
+  assert.ok(rejected.missingEvidence.includes("web-surface.snapshot"));
+  assert.doesNotMatch(JSON.stringify(rejected), /forged-surface|must-not-survive|127\.0\.0\.1/);
+
+  let getterCalled = false;
+  const accessorInput = {};
+  Object.defineProperty(accessorInput, "webSurface", {
+    enumerable: true,
+    get() {
+      getterCalled = true;
+      return { surface: "service-view" };
+    },
+  });
+  const accessorSnapshot = sanitizeDiagnosticSnapshotV4(accessorInput, options);
+  assert.equal(getterCalled, false);
+  assert.equal(Object.hasOwn(accessorSnapshot, "webSurface"), false);
 });
 
 test("unknown Windows prerequisite evidence remains null and legacy guessed WSL versions are rejected", () => {
@@ -274,12 +382,86 @@ test("published v4 schema requires freshness and matches the fixed update blocki
   assert.ok(schema.$defs.requestQuality.required.includes("histogram"));
   assert.ok(schema.$defs.requestQuality.required.includes("missingEvidence"));
   assert.ok(schema.$defs.requestQuality.required.includes("collectionIssues"));
+  assert.equal(schema.required.includes("webSurface"), false, "webSurface must remain an additive optional v4 field");
+  assert.equal(schema.properties.webSurface.anyOf.some((item) => item.type === "null"), true);
+  assert.ok(schema.properties.triggerCode.enum.includes("desktop.shell.blank-after-ready"));
+  assert.ok(schema.properties.triggerCode.enum.includes("desktop.shell.recovery-exhausted"));
+  assert.ok(schema.properties.triggerCode.enum.includes("desktop.service-view.blank-after-ready"));
+  assert.equal(schema.$defs.webSurface.additionalProperties, false);
+  assert.ok(schema.$defs.webSurface.properties.frontend.required.includes("viewportUsable"));
+  assert.ok(schema.$defs.webSurface.properties.recoveryStage.enum.includes("clear-web-cache"));
+  assert.match(schema.$defs.webSurface.properties.recoveryStage.description, /legacy 0\.6\.1\/0\.6\.2/);
+  assert.ok(schema.$defs.webSurface.properties.recoveryStage.enum.includes("spa-route-nudge"));
+  assert.deepEqual(schema.$defs.webSurface.required, [
+    "schemaVersion",
+    "surface",
+    "state",
+    "originClass",
+    "readyState",
+    "netErrorClass",
+    "processReason",
+    "bodyPresent",
+    "elementCountBucket",
+    "firstContentfulPaintObserved",
+    "blockedResourceCounts",
+    "recoveryStage",
+    "recoveryResult",
+  ]);
   assert.deepEqual(
     schema.$defs.verifiedUpdateCandidate.properties.blockingReasons.items.enum,
     [...VERIFIED_UPDATE_BLOCKING_REASONS],
   );
   assert.ok(schema.$defs.conversationFailure.properties.errorClass.enum.includes("service-error"));
   assert.equal(schema.$defs.conversationFailure.properties.errorClass.enum.includes("upstream-5xx"), false);
+});
+
+test("the codebook and AI handoff keep blank-page repair at the desktop display layer", async () => {
+  const expectedCodes = [
+    "desktop.shell.load-failed",
+    "desktop.shell.renderer-gone",
+    "desktop.shell.unresponsive",
+    "desktop.shell.ready-timeout",
+    "desktop.shell.blank-after-ready",
+    "desktop.shell.recovery-exhausted",
+    "desktop.service-view.navigation-failed",
+    "desktop.service-view.blank-after-load",
+    "desktop.service-view.blank-after-ready",
+    "desktop.service-view.renderer-gone",
+    "desktop.service-view.unresponsive",
+    "desktop.service-view.resource-policy-blocked",
+    "desktop.service-view.recovery-exhausted",
+    "desktop.gpu-process-gone",
+  ];
+  const [codebook, handoff] = await Promise.all([
+    fs.readFile(path.join(project, "resources", "diagnostic-codebook.json"), "utf8").then(JSON.parse),
+    fs.readFile(path.join(project, "docs", "AI_HANDOFF.md"), "utf8"),
+  ]);
+  for (const code of expectedCodes) {
+    const entry = codebook.codes.find((item) => item.faultCode === code);
+    assert.ok(entry, `missing diagnostic codebook entry: ${code}`);
+    assert.equal(entry.layer, "desktop");
+    assert.match(entry.userMessageZh, /[\u3400-\u9fff]/);
+  }
+  for (const code of [
+    "sub2api.frontend.bootstrap-empty",
+    "sub2api.frontend.router-empty",
+  ]) {
+    const entry = codebook.codes.find((item) => item.faultCode === code);
+    assert.ok(entry, `missing diagnostic codebook entry: ${code}`);
+    assert.equal(entry.layer, "sub2api-service");
+    assert.match(entry.userMessageZh, /[\u3400-\u9fff]/);
+    assert.match(entry.aiHint, /do not restart WSL, Docker, Compose, containers/i);
+  }
+  assert.match(handoff, /surface=desktop-shell/);
+  assert.match(handoff, /surface=service-view/);
+  assert.match(handoff, /desktop\.shell\.blank-after-ready/);
+  assert.match(handoff, /reload-shell.*recreate-shell/s);
+  assert.match(handoff, /desktop\.service-view\.blank-after-ready/);
+  assert.match(handoff, /Do not merge.*blank-after-load/s);
+  assert.match(handoff, /official frontend problem/);
+  assert.match(handoff, /sub2api\.frontend\.bootstrap-empty/);
+  assert.match(handoff, /sub2api\.frontend\.router-empty/);
+  assert.match(handoff, /do not restart WSL, Docker, Compose, or\s+containers/);
 });
 
 test("bundle files are derived from snapshot and hashes are reproducible", async (t) => {
@@ -294,6 +476,10 @@ test("bundle files are derived from snapshot and hashes are reproducible", async
   assert.match(prepared.report, /https:\/\/github\.com\/Ararataki-number-one\/sub2api-desktop/);
   assert.match(prepared.report, /service-http\.unavailable/);
   assert.match(prepared.report, /allowedRepairActions/);
+  assert.match(prepared.report, /网页显示层证据/);
+  assert.match(prepared.report, /service-view/);
+  assert.match(prepared.report, /spa-route-nudge/);
+  assert.match(prepared.report, /不得因此重启 WSL、Docker 或容器/);
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "sub2api-support-v4-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -377,6 +563,14 @@ test("no forbidden fixture literal survives in any support file", () => {
     "sk-test-secret-value-123456789",
     "C:\\Users\\Alice",
     "/home/alice/sub2api-deploy",
+    "blocked-url-query-secret",
+    "web-url-query-secret",
+    "网页正文-绝不能导出",
+    "DOM HTML must never survive",
+    "web-surface-token-secret",
+    "web-surface-cookie-secret",
+    "console-error-secret",
+    "C:\\Users\\WebSurfaceSecret\\AppData",
   ]) {
     assert.equal(serialized.includes(forbidden), false, `forbidden literal leaked: ${forbidden}`);
   }
@@ -408,6 +602,27 @@ test("automatic diagnostic triggers are fixed code/layer pairs and exclude raw r
   assert.equal(prepared.snapshot.triggerLayer, "desktop", "the allowlist, not caller input, owns the layer");
   assert.equal(prepared.snapshot.reasonCode, "backup.cleanup-failed");
   assert.doesNotMatch(JSON.stringify(prepared), /must-not-survive|password=/);
+});
+
+test("web-surface triggers are fixed desktop-layer codes", () => {
+  for (const code of [
+    "desktop.shell.load-failed",
+    "desktop.shell.renderer-gone",
+    "desktop.shell.unresponsive",
+    "desktop.shell.ready-timeout",
+    "desktop.shell.blank-after-ready",
+    "desktop.shell.recovery-exhausted",
+    "desktop.service-view.navigation-failed",
+    "desktop.service-view.blank-after-load",
+    "desktop.service-view.blank-after-ready",
+    "desktop.service-view.renderer-gone",
+    "desktop.service-view.unresponsive",
+    "desktop.service-view.resource-policy-blocked",
+    "desktop.service-view.recovery-exhausted",
+    "desktop.gpu-process-gone",
+  ]) {
+    assert.deepEqual(diagnosticTrigger(code), { code, layer: "desktop" });
+  }
 });
 
 test("conversation evidence is valid only for its report trigger, self-check and freshness window", () => {

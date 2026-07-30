@@ -195,6 +195,134 @@
       "userMessageZh": "已完成本机链路检查，但没有捕获这次失败请求的 HTTP 状态码。",
       "confidence": "low",
       "aiHint": "Use the attached local self-check as current-state evidence only. Do not infer a request status or transport failure; reproduce through the loopback observation gateway if request-specific evidence is required."
+    },
+    {
+      "faultCode": "desktop.shell.load-failed",
+      "layer": "desktop",
+      "title": "Desktop shell failed to load",
+      "userMessageZh": "客户端自己的控制界面没有加载成功。",
+      "confidence": "high",
+      "aiHint": "Repair or recreate only the trusted desktop shell. Do not restart WSL, Docker, Compose, or Sub2API for a shell-only failure."
+    },
+    {
+      "faultCode": "desktop.shell.renderer-gone",
+      "layer": "desktop",
+      "title": "Desktop shell renderer exited",
+      "userMessageZh": "客户端界面进程意外停止。",
+      "confidence": "high",
+      "aiHint": "Recreate the desktop shell and preserve the running Sub2API service. A renderer exit is not evidence of a WSL or Docker fault."
+    },
+    {
+      "faultCode": "desktop.shell.unresponsive",
+      "layer": "desktop",
+      "title": "Desktop shell is unresponsive",
+      "userMessageZh": "客户端控制界面暂时没有响应。",
+      "confidence": "medium",
+      "aiHint": "Recover the desktop shell first. Do not mutate the deployment unless separate runtime evidence identifies a runtime fault."
+    },
+    {
+      "faultCode": "desktop.shell.ready-timeout",
+      "layer": "desktop",
+      "title": "Desktop shell readiness timed out",
+      "userMessageZh": "客户端控制界面启动超时。",
+      "confidence": "medium",
+      "aiHint": "Treat this as a local Electron shell startup failure and use the fixed shell recovery path without restarting WSL or Docker."
+    },
+    {
+      "faultCode": "desktop.shell.blank-after-ready",
+      "layer": "desktop",
+      "title": "Desktop shell became blank after readiness",
+      "userMessageZh": "客户端控制界面曾经正常就绪，但随后被安全的页面元数据检测确认为空白。",
+      "confidence": "high",
+      "aiHint": "The trusted shell was ready before a metadata-only probe confirmed it became blank. Diagnose the Electron shell/display path without requesting page text, URL, screenshots, console output, or restarting WSL and Docker."
+    },
+    {
+      "faultCode": "desktop.shell.recovery-exhausted",
+      "layer": "desktop",
+      "title": "Desktop shell recovery was exhausted",
+      "userMessageZh": "重新载入和重建客户端控制界面都没有恢复显示。",
+      "confidence": "high",
+      "aiHint": "Both fixed shell recovery stages, reload-shell and recreate-shell, were exhausted. Preserve the running Sub2API deployment and use the metadata-only bundle; do not restart WSL, Docker, Compose, or containers."
+    },
+    {
+      "faultCode": "desktop.service-view.navigation-failed",
+      "layer": "desktop",
+      "title": "Sub2API page navigation failed",
+      "userMessageZh": "Sub2API 管理页面没有加载成功。",
+      "confidence": "medium",
+      "aiHint": "Compare the safe navigation class with current service health. If the service is healthy, use only the bounded display recovery and preserve login storage, persistent caches, WSL, Docker, Compose, containers, and the database."
+    },
+    {
+      "faultCode": "desktop.service-view.blank-after-load",
+      "layer": "desktop",
+      "title": "Sub2API page stayed blank after loading",
+      "userMessageZh": "Sub2API 服务仍可访问，但管理页面没有显示内容。",
+      "confidence": "medium",
+      "aiHint": "Distinguish a stale web cache or renderer problem from an official Sub2API frontend regression. Preserve login storage and do not restart WSL or Docker."
+    },
+    {
+      "faultCode": "sub2api.frontend.bootstrap-empty",
+      "layer": "sub2api-service",
+      "title": "Sub2API frontend did not mount",
+      "userMessageZh": "Sub2API 后端可访问，但官方网页前端没有挂载到页面。",
+      "confidence": "high",
+      "aiHint": "The local HTML and a module-script marker were present, but #app remained empty and no resource-policy or renderer failure was observed. Diagnose the official frontend bootstrap/module path or desktop embedding compatibility. Preserve login storage and do not restart WSL, Docker, Compose, containers, or the database."
+    },
+    {
+      "faultCode": "sub2api.frontend.router-empty",
+      "layer": "sub2api-service",
+      "title": "Sub2API frontend router stayed empty",
+      "userMessageZh": "Sub2API 官方网页框架已经启动，但当前路由没有显示页面。",
+      "confidence": "high",
+      "aiHint": "Vue mounted and exposed its router, but #app still had no rendered elements after bounded recovery. Compare the verified client revision with the official Sub2API route/bootstrap behavior. Preserve the running deployment and login session; do not restart WSL, Docker, Compose, containers, or the database."
+    },
+    {
+      "faultCode": "desktop.service-view.blank-after-ready",
+      "layer": "desktop",
+      "title": "Sub2API page became blank after readiness",
+      "userMessageZh": "Sub2API 管理页面原本已经正常显示，但在同页导航或之后的安全复检中变成了空白。",
+      "confidence": "high",
+      "aiHint": "This is a display-only failure observed after the service view was ready, not an initial load failure. Preserve login storage and the running deployment; do not restart WSL, Docker, Compose, or containers."
+    },
+    {
+      "faultCode": "desktop.service-view.renderer-gone",
+      "layer": "desktop",
+      "title": "Sub2API page renderer exited",
+      "userMessageZh": "显示 Sub2API 页面的进程意外停止。",
+      "confidence": "high",
+      "aiHint": "Recreate only the service WebContentsView with the same persistent session. Do not treat this as a container failure."
+    },
+    {
+      "faultCode": "desktop.service-view.unresponsive",
+      "layer": "desktop",
+      "title": "Sub2API page is unresponsive",
+      "userMessageZh": "Sub2API 管理页面卡住了。",
+      "confidence": "medium",
+      "aiHint": "Run the bounded page recovery ladder. Preserve authentication storage and avoid runtime restarts unless independent health evidence fails."
+    },
+    {
+      "faultCode": "desktop.service-view.resource-policy-blocked",
+      "layer": "desktop",
+      "title": "Frontend resource blocked by desktop policy",
+      "userMessageZh": "新版网页需要的资源被客户端安全策略拦截。",
+      "confidence": "medium",
+      "aiHint": "Inspect the exact official frontend source revision and aggregate blocked resource classes. Never allow an arbitrary origin or expose the blocked URL."
+    },
+    {
+      "faultCode": "desktop.service-view.recovery-exhausted",
+      "layer": "desktop",
+      "title": "Safe page recovery was exhausted",
+      "userMessageZh": "保留登录状态的页面恢复步骤都没有成功。",
+      "confidence": "high",
+      "aiHint": "Use webSurface recoveryStage and recoveryResult to separate cache, renderer, and official frontend faults. Do not restart WSL or Docker when service health remains good."
+    },
+    {
+      "faultCode": "desktop.gpu-process-gone",
+      "layer": "desktop",
+      "title": "GPU display process exited",
+      "userMessageZh": "图形显示进程意外停止。",
+      "confidence": "high",
+      "aiHint": "Use the client's fixed compatibility-rendering recovery. A GPU process exit does not authorize WSL, Docker, or container recovery."
     }
   ]
 }

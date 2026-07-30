@@ -11,6 +11,10 @@ const managerSource = await fs.readFile(path.join(project, "resources", "sub2api
 const desktopManagerSource = await fs.readFile(path.join(project, "electron", "wsl-manager.ts"), "utf8");
 const preflightSource = await fs.readFile(path.join(project, "electron", "preflight-service.ts"), "utf8");
 const mainSource = await fs.readFile(path.join(project, "electron", "main.ts"), "utf8");
+const serviceResourcePolicySource = await fs.readFile(
+  path.join(project, "electron", "service-resource-policy.ts"),
+  "utf8",
+);
 
 function bashFunction(name, nextName) {
   const startMarker = `${name}() {`;
@@ -44,6 +48,8 @@ test("safe integration mode never invokes WSL or the real preflight script", () 
   assert.match(mainSource, /new WslManager\(SAFE_TEST_MODE(?:,|\))/);
   assert.match(mainSource, /new PreflightService\(manager, SAFE_TEST_MODE\)/);
   assert.match(mainSource, /const lock = SAFE_TEST_MODE \|\| app\.requestSingleInstanceLock\(\)/);
+  assert.match(mainSource, /ipcMain\.handle\("desktop:safeTestCloseWindow"/);
+  assert.match(mainSource, /if\s*\(!SAFE_TEST_MODE\)\s*throw new Error\("desktop-safe-test-only"\)/);
 });
 
 test("the WSL manager verifies the exact packaged manager script before execution", () => {
@@ -62,9 +68,25 @@ test("an official release integrity mismatch emits a standalone diagnostic", () 
   assert.match(mainSource, /writeAutomaticDiagnostic\(\s*"update\.release-integrity-blocked",\s*null,?\s*\)/);
 });
 
-test("the embedded Sub2API page cannot send active requests or load scripts cross-origin", () => {
-  assert.match(mainSource, /BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES\s*=\s*new Set\(\["subFrame", "script", "xhr", "ping", "webSocket"\]\)/);
-  assert.match(mainSource, /BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES\.has\(details\.resourceType\)\s*&&\s*!isLocalServiceUrl\(details\.url\)/);
+test("the embedded page delegates official CSP matching to Chromium without failing open", () => {
+  assert.match(mainSource, /webRequest\.onHeadersReceived\(/);
+  assert.match(mainSource, /readContentSecurityPolicyHeaders\(details\.responseHeaders\)/);
+  assert.match(mainSource, /createServiceDocumentPolicy\(details\.url,\s*headers\)/);
+  assert.match(mainSource, /let cancelled = true/);
+  assert.match(
+    mainSource,
+    /const localMainFrame\s*=\s*details\.resourceType\s*===\s*"mainFrame"\s*&&\s*isLocalServiceUrl\(details\.url\)/,
+  );
+  assert.match(mainSource, /details\.resourceType\s*===\s*"mainFrame"\s*\?\s*localMainFrame/);
+  assert.match(mainSource, /shouldAllowServiceResource\(/);
+  assert.match(mainSource, /catch \{\s*cancelled = true;\s*\}\s*finally \{\s*callback\(\{ cancel: cancelled \}\)/);
+  assert.match(mainSource, /setPermissionRequestHandler\([^]*?callback\(false\)/);
+  assert.match(mainSource, /setPermissionCheckHandler\(\(\) => false\)/);
+  assert.match(serviceResourcePolicySource, /candidate\.protocol === "https:" \|\| candidate\.protocol === "wss:"/);
+  assert.match(serviceResourcePolicySource, /restrictsScript/);
+  assert.match(serviceResourcePolicySource, /restrictsConnect/);
+  assert.match(serviceResourcePolicySource, /restrictsFrame/);
+  assert.doesNotMatch(mainSource, /BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES/);
 });
 
 test("request quality monitoring cannot trigger runtime recovery", () => {

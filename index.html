@@ -1,14 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-sub2api-desktop-surface="booting">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'" />
+    <link rel="stylesheet" href="/src/boot.css" />
     <title>Sub2API Desktop</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app" data-sub2api-desktop-surface="booting">
+      <main class="boot-fallback" role="status" aria-live="polite" aria-busy="true">
+        <span class="boot-fallback__mark" aria-hidden="true">S</span>
+        <strong>正在启动客户端界面…</strong>
+        <span>如果原 Sub2API 网页无法显示，这里仍会提供安全恢复入口。</span>
+        <i class="boot-fallback__progress" aria-hidden="true"></i>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

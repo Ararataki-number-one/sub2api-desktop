@@ -162,6 +162,30 @@ export class WslManager {
     verifiedRelease?: VerifiedUpstreamRelease,
   ): Promise<ManagerRunResult> {
     if (this.safeTestMode) {
+      if (
+        action === "status"
+        && process.env.SUB2API_DESKTOP_SAFE_TEST_SERVICE_READY === "1"
+      ) {
+        const status: RuntimeStatus = {
+          ...emptyStatus(settings.distro),
+          phase: "ready",
+          message: "安全测试本机服务已就绪",
+          projectFound: true,
+          dockerReady: true,
+          postgresRunning: true,
+          postgresHealth: "healthy",
+          redisRunning: true,
+          redisHealth: "healthy",
+          containerRunning: true,
+          containerHealth: "healthy",
+          networkReachable: true,
+          serviceReady: true,
+          updatedAt: new Date().toISOString(),
+        };
+        const event: ManagerEvent = { type: "progress", message: status.message };
+        onEvent?.(event);
+        return { action, exitCode: 0, status, events: [event], logs: [], backups: [] };
+      }
       const status: RuntimeStatus = {
         ...emptyStatus(settings.distro),
         phase: "error",

@@ -477,13 +477,28 @@ export interface DiagnosticReportResult {
   bytes?: number;
 }
 
-export type DiagnosticReportScope = "latest" | "conversation" | "setup" | "request-quality";
+export type DiagnosticReportScope = "latest" | "conversation" | "setup" | "request-quality" | "web-surface";
+
+export interface WebSurfaceUiState {
+  surface: "service-view";
+  state: "idle" | "loading" | "ready" | "recovering" | "blank" | "failed";
+  failureCode: string | null;
+  recoveryAttempt: number;
+  canRecover: boolean;
+  updatedAt: string;
+}
+
+export interface WebSurfaceRecoveryResult {
+  recovered: boolean;
+  state: WebSurfaceUiState;
+}
 
 export interface BootstrapData {
   appVersion: string;
   settings: DesktopSettings;
   status: RuntimeStatus;
   serviceVisible: boolean;
+  webSurface: WebSurfaceUiState;
   safeTestMode: boolean;
   firstRun: boolean;
   settingsRecovered: boolean;

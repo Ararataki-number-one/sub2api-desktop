@@ -225,6 +225,8 @@ foreach ($phrase in @(
   "Conversation diagnosis",
   "AI support bundle v4",
   "Build provenance",
+  "30-second uninterrupted frontend warm-up",
+  "does not clear HTTP cache, CacheStorage, or Service Worker data",
   "Desktop self-update: disabled"
 )) {
   if (-not $releaseNotes.Contains($phrase)) {
@@ -332,6 +334,7 @@ foreach ($requiredEntry in @(
   "dist-electron/setup-network.js",
   "dist-electron/setup-orchestrator.js",
   "dist-electron/support-archive.js",
+  "dist-electron/web-surface-health.js",
   "dist-electron/windows-prerequisites.js",
   "dist-renderer/index.html"
 )) {

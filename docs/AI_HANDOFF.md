@@ -34,6 +34,70 @@ Windows -> WSL -> Docker Engine -> Compose/containers -> Sub2API HTTP
 Check `runtime.observedAt` before relying on runtime evidence. A null timestamp
 means freshness could not be established and must be reported as a limitation.
 
+When `webSurface` is present, treat it as a separate desktop display layer.
+`surface=desktop-shell` describes the client's trusted local control UI;
+`surface=service-view` describes the embedded official Sub2API web UI. A
+healthy local service together with `suspected-blank`, `process-gone`, or
+`unresponsive` is evidence for a cache, Electron renderer, GPU, resource-policy,
+or official frontend problem—not evidence that WSL, Docker, the account pool,
+or the database is broken.
+
+`desktop.shell.blank-after-ready` has a narrow meaning: the trusted client shell
+had already reached ready state, then a metadata-only probe confirmed that it
+became blank. `desktop.shell.recovery-exhausted` means both fixed shell display
+stages, `reload-shell` and `recreate-shell`, failed. Neither code authorizes a
+WSL, Docker, Compose, container, database, or account-pool restart.
+
+Do not merge `desktop.service-view.blank-after-ready` with
+`desktop.service-view.blank-after-load`. The former means the logged-in service
+view had already rendered successfully and only became blank during same-page
+navigation or a later metadata-only recheck; the latter belongs to the initial
+load. Both are display-only evidence. When Sub2API health remains good, preserve
+the login session and deployment and never restart WSL, Docker, or containers.
+
+Use only the fixed `webSurface` enums, boolean/null probes, element-count bucket,
+aggregate blocked-resource counts, and recovery stage/result. The bundle never
+contains the page URL, query string, DOM text, HTML, console messages, account
+details, Token, Cookie, login storage, screenshot, local user path, or container
+logs. Do not ask the user to supply those excluded values.
+
+For a service-view incident, the optional `webSurface.frontend` object contains
+only fixed booleans, enums, and count buckets. `viewportUsable=false` permits a
+populated `#app` to prove only that an offscreen warm-up mounted; once the view
+has a usable viewport, normal visible-element evidence is still required. If the local service is healthy,
+the document is complete, `appRootPresent=true`, a module-script bucket is
+non-zero, the app-root element bucket remains zero, and no renderer/resource
+failure is present, use the normalized fault code:
+
+- `sub2api.frontend.bootstrap-empty` when the Vue application mount marker was
+  not observed.
+- `sub2api.frontend.router-empty` when Vue mounted but the current route still
+  produced no elements.
+
+These codes identify the official frontend/bootstrap or embedding layer, not an
+account, database, WSL, Docker, Compose, container, or provider failure. The
+fixed page recovery order is an in-memory SPA route nudge, one cache-bypassing
+reload, then web-view recreation. A document reload or recreated view receives
+the full frontend warm-up window; automatic recovery does not clear persistent
+web storage or caches.
+
+The v4 JSON Schema still accepts `recoveryStage=clear-web-cache` only so a new AI
+can read legacy 0.6.1/0.6.2 bundles. Version 0.6.3 does not emit or execute that
+stage; do not recommend deleting caches merely because the legacy enum exists.
+
+If `desktop.service-view.resource-policy-blocked` is reported, compare the exact
+verified client source with the exact official Sub2API frontend revision. The
+desktop gate requires a local main-document response with an explicit enforced
+CSP before an active cross-origin request can proceed. A 304 without an explicit
+CSP remains fail-closed and the bounded recovery path retries without cache.
+Chromium remains responsible for the exact directive/source match applicable to
+each document or frame. The desktop does not copy a parent document's CSP onto a
+child-frame document. Never recommend allowing an arbitrary origin, disabling
+Chromium web security, or hard-coding an unverified frontend host. If safe page
+recovery is exhausted while the service remains healthy, preserve the
+deployment and diagnose the official frontend/cache/display path; do not restart WSL, Docker, Compose, or
+containers.
+
 An HTTP 503 from `/responses` is not, by itself, proof that WSL or Docker is
 broken. Compare `conversationFailure`, `runtime.serviceHealth`, account pool
 counts, proxy probes, and aggregate request-quality metrics. A healthy local

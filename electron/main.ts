@@ -1,7 +1,9 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
+  Menu,
   net as electronNet,
   session as electronSession,
   shell,
@@ -45,6 +47,8 @@ import type {
   ConversationFailureDiagnosis,
   BuildProvenance,
   VerifiedUpstreamRelease,
+  WebSurfaceRecoveryResult,
+  WebSurfaceUiState,
 } from "./types.js";
 import { WslKeepalive } from "./wsl-keepalive.js";
 import { WslManager } from "./wsl-manager.js";
@@ -73,6 +77,25 @@ import {
 } from "./diagnostic-bundle-v4.js";
 import { createSupportArchive } from "./support-archive.js";
 import { LatestFailureCoordinator, type SequencedFailure } from "./latest-failure-coordinator.js";
+import {
+  classifyRenderProbe,
+  classifyShellRenderProbe,
+  sanitizeWebSurfaceEvidence,
+  WebSurfaceRecoveryGate,
+  type WebSurfaceEvidenceV1,
+  type WebSurfaceNetErrorClass,
+  type WebSurfaceProcessReason,
+  type WebSurfaceRecoveryStage,
+  type WebSurfaceState,
+} from "./web-surface-health.js";
+import {
+  createServiceDocumentPolicy,
+  isSameLocalServiceOrigin,
+  readContentSecurityPolicyHeaders,
+  shouldAllowServiceResource,
+  type ServiceDocumentPolicy,
+} from "./service-resource-policy.js";
+import { serviceSpaRouteNudgeScript } from "./service-spa-recovery.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOOLBAR_HEIGHT = 54;
@@ -82,7 +105,17 @@ const HEALTH_CHECK_INTERVAL_MS = 2 * 60_000;
 const HEALTH_FAILURE_THRESHOLD = 3;
 const API_OBSERVATION_FRESHNESS_MS = 10 * 60_000;
 const OFFICIAL_TEMPLATE_FALLBACK = UPSTREAM_COMPATIBILITY.provision.tag;
-const BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES = new Set(["subFrame", "script", "xhr", "ping", "webSocket"]);
+// The official Sub2API page is a Vue SPA whose HTML initially contains only
+// an empty #app mount point. Give the real frontend enough uninterrupted time
+// to resolve its initial route before treating it as blank.
+const SERVICE_RENDER_PROBE_DELAYS_MS = [2_000, 3_000, 5_000, 5_000, 5_000, 10_000] as const;
+const SERVICE_RECOVERY_PROBE_DELAYS_MS = [750, 2_000, 6_000] as const;
+const SERVICE_RENDER_PROBE_TIMEOUT_MS = 2_000;
+const SERVICE_NAVIGATION_TIMEOUT_MS = 15_000;
+const SHELL_RENDERER_READY_TIMEOUT_MS = 12_000;
+const SHELL_UNRESPONSIVE_GRACE_MS = 5_000;
+const SURFACE_REVALIDATION_INTERVAL_MS = 60_000;
+const SERVICE_PARTITION = "persist:sub2api-web";
 
 app.setName("Sub2API Desktop");
 const testUserData = SAFE_TEST_MODE ? process.env.SUB2API_DESKTOP_TEST_USER_DATA?.trim() : "";
@@ -160,6 +193,71 @@ let lastBlockedReleaseFingerprint = "";
 let cachedCleanupPreview: { ids: string[]; generatedAt: number } | null = null;
 let upstreamProxyPort = 0;
 let upstreamProxyReady: Promise<void> | null = null;
+let webSurfaceUiState: WebSurfaceUiState = {
+  surface: "service-view",
+  state: "idle",
+  failureCode: null,
+  recoveryAttempt: 0,
+  canRecover: true,
+  updatedAt: new Date().toISOString(),
+};
+let lastWebSurfaceEvidence: WebSurfaceEvidenceV1 | null = null;
+const webSurfaceEvidenceBySurface = new Map<"desktop-shell" | "service-view", WebSurfaceEvidenceV1>();
+const webSurfaceRecoveryGate = new WebSurfaceRecoveryGate();
+let serviceRecoveryPromise: Promise<WebSurfaceRecoveryResult> | null = null;
+let serviceNavigationGeneration = 0;
+type ServiceNavigationToken = {
+  generation: number;
+  url: string;
+  startedAt: number;
+};
+type PendingServiceDocumentPolicy = {
+  requestId: number;
+  documentUrl: string;
+  policy: ServiceDocumentPolicy | null;
+};
+let serviceNavigationToken: ServiceNavigationToken | null = null;
+let serviceNavigationQueue: Promise<void> = Promise.resolve();
+type ServiceViewReplacement = {
+  candidate: WebContentsView;
+  commit: () => void;
+  rollback: () => void;
+};
+let pendingServiceViewReplacement: ServiceViewReplacement | null = null;
+let serviceProbeGeneration = 0;
+let serviceProbeTimers: NodeJS.Timeout[] = [];
+let serviceNavigationTimer: NodeJS.Timeout | null = null;
+let serviceUnresponsiveTimer: NodeJS.Timeout | null = null;
+let serviceRuntimeEpoch = 0;
+let serviceReloadAfterRecoveryEpoch: number | null = null;
+let serviceLoadPromise: Promise<void> | null = null;
+const serviceDocumentPolicies = new Map<number, ServiceDocumentPolicy>();
+const pendingServiceDocumentPolicies = new Map<number, PendingServiceDocumentPolicy>();
+const serviceMainFrameRequestIds = new Map<number, number>();
+const serviceSessionProxyFingerprints = new WeakMap<Electron.Session, string>();
+const serviceSessionProxyQueues = new WeakMap<Electron.Session, Promise<void>>();
+const configuredServiceSessions = new WeakSet<Electron.Session>();
+const expectedServiceViewRetirements = new WeakSet<WebContentsView>();
+const expectedShellRetirements = new WeakSet<BrowserWindow>();
+let shellRendererReady = false;
+let shellReadyTimer: NodeJS.Timeout | null = null;
+let shellUnresponsiveTimer: NodeJS.Timeout | null = null;
+let shellRecoveryPromise: Promise<boolean> | null = null;
+let shellRecoveryDialogWindowStartedAt: number | null = null;
+let shellSurfaceValidationPromise: Promise<void> | null = null;
+let shellSurfaceValidationGeneration = 0;
+let surfaceRevalidationTimer: NodeJS.Timeout | null = null;
+let shellGeneration = 0;
+let recreatingShell = false;
+let replacementSourceWindow: BrowserWindow | null = null;
+let replacementSourceGeneration: number | null = null;
+let blockedResourceCounts = {
+  script: 0,
+  xhr: 0,
+  websocket: 0,
+  subframe: 0,
+  other: 0,
+};
 
 class EvidenceWindowsPrerequisites extends WindowsPrerequisites {
   constructor() {
@@ -313,7 +411,263 @@ function rendererSetupJournal(value: SetupJournal | null): SetupJournalV1 | null
 }
 
 function send(channel: string, payload: unknown): void {
-  if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+  const host = window;
+  if (!host || host.isDestroyed() || ownerWebContentsDestroyed(host)) return;
+  try {
+    host.webContents.send(channel, payload);
+  } catch {
+    // A renderer frame can be disposed between the liveness check and send.
+    // Status/evidence delivery is best effort and must never crash the main process.
+  }
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Electron can detach a WebContentsView before its parent close event is
+ * delivered. During that short window the public `webContents` property is
+ * undefined even though the view object itself is still reachable. Treat
+ * that state as disposed so recovery and shutdown callbacks remain harmless.
+ */
+type WebContentsOwner = {
+  webContents?: {
+    isDestroyed?: () => boolean;
+    close?: () => void;
+  };
+};
+
+function ownerWebContentsDestroyed(owner: WebContentsOwner | null | undefined): boolean {
+  try {
+    const contents = owner?.webContents;
+    return !contents || typeof contents.isDestroyed !== "function" || contents.isDestroyed();
+  } catch {
+    return true;
+  }
+}
+
+function liveOwnerWebContents(owner: WebContentsOwner | null | undefined): WebContentsView["webContents"] | null {
+  try {
+    const contents = owner?.webContents as WebContentsView["webContents"] | undefined;
+    if (!contents || typeof contents.isDestroyed !== "function" || contents.isDestroyed()) return null;
+    return contents;
+  } catch {
+    return null;
+  }
+}
+
+function closeOwnerWebContents(owner: WebContentsOwner | null | undefined): void {
+  try {
+    const contents = owner?.webContents;
+    if (contents && typeof contents.close === "function" && !ownerWebContentsDestroyed(owner)) {
+      contents.close();
+    }
+  } catch {
+    // Disposal is best effort; a renderer that already exited is closed.
+  }
+}
+
+function markServiceViewRetiring(view: WebContentsView | null | undefined): void {
+  if (!view) return;
+  expectedServiceViewRetirements.add(view);
+}
+
+function clearServiceDocumentState(view: WebContentsView | null | undefined): void {
+  if (!view) return;
+  try {
+    serviceDocumentPolicies.delete(view.webContents.id);
+    pendingServiceDocumentPolicies.delete(view.webContents.id);
+    serviceMainFrameRequestIds.delete(view.webContents.id);
+  } catch {
+    // These maps contain metadata only and the view may already be detached.
+  }
+}
+
+function closeServiceView(view: WebContentsView | null | undefined): void {
+  markServiceViewRetiring(view);
+  clearServiceDocumentState(view);
+  closeOwnerWebContents(view);
+}
+
+function markServiceViewRetiringForHostClose(
+  host: BrowserWindow,
+  view: WebContentsView | null | undefined,
+): void {
+  if (!view) return;
+  markServiceViewRetiring(view);
+  // BrowserWindow.close() can still be cancelled by a later close listener or
+  // by beforeunload. Restore crash monitoring on the next turn when both the
+  // host and its embedded page remain alive.
+  setTimeout(() => {
+    if (!host.isDestroyed() && !ownerWebContentsDestroyed(view)) {
+      expectedServiceViewRetirements.delete(view);
+    }
+  }, 0);
+}
+
+function markShellRetiringForHostClose(host: BrowserWindow): void {
+  expectedShellRetirements.add(host);
+  setTimeout(() => {
+    if (!host.isDestroyed() && !ownerWebContentsDestroyed(host)) {
+      expectedShellRetirements.delete(host);
+    }
+  }, 0);
+}
+
+function destroyShell(host: BrowserWindow | null | undefined): void {
+  if (!host || host.isDestroyed()) return;
+  expectedShellRetirements.add(host);
+  host.destroy();
+}
+
+async function completesWithin(operation: Promise<unknown>, milliseconds: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | null = null;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), milliseconds);
+  });
+  try {
+    return await Promise.race([
+      operation.then(() => true, () => false),
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function clearServiceProbeTimers(): void {
+  for (const timer of serviceProbeTimers) clearTimeout(timer);
+  serviceProbeTimers = [];
+  serviceProbeGeneration += 1;
+}
+
+function clearServiceNavigationTimer(): void {
+  if (serviceNavigationTimer) clearTimeout(serviceNavigationTimer);
+  serviceNavigationTimer = null;
+}
+
+function clearShellReadyTimer(): void {
+  if (shellReadyTimer) clearTimeout(shellReadyTimer);
+  shellReadyTimer = null;
+}
+
+function clearSurfaceUnresponsiveTimers(): void {
+  if (serviceUnresponsiveTimer) clearTimeout(serviceUnresponsiveTimer);
+  if (shellUnresponsiveTimer) clearTimeout(shellUnresponsiveTimer);
+  serviceUnresponsiveTimer = null;
+  shellUnresponsiveTimer = null;
+}
+
+function classifyNetError(value: unknown): WebSurfaceNetErrorClass {
+  const normalized = String(value ?? "").toUpperCase();
+  const numeric = typeof value === "number" ? value : Number.NaN;
+  if (numeric === -3 || normalized.includes("ABORTED")) return "aborted";
+  if (numeric === -105 || normalized.includes("NAME_NOT_RESOLVED") || normalized.includes("DNS")) return "dns";
+  if (
+    [-7, -21, -102, -103, -104, -106, -109, -111].includes(numeric)
+    || normalized.includes("CONNECTION")
+    || normalized.includes("ADDRESS_UNREACHABLE")
+  ) return "connection";
+  if (numeric === -118 || normalized.includes("TIMED_OUT") || normalized.includes("TIMEOUT")) return "timeout";
+  if (
+    (numeric <= -200 && numeric >= -299)
+    || normalized.includes("CERT")
+    || normalized.includes("SSL")
+    || normalized.includes("TLS")
+  ) return "tls";
+  if (numeric === -20 || normalized.includes("BLOCKED")) return "blocked";
+  if (numeric <= -300 && numeric >= -399) return "http";
+  return "unknown";
+}
+
+function classifyProcessReason(value: unknown): WebSurfaceProcessReason {
+  const reason = String(value ?? "");
+  if ([
+    "clean-exit",
+    "abnormal-exit",
+    "killed",
+    "crashed",
+    "oom",
+    "launch-failed",
+    "integrity-failure",
+  ].includes(reason)) {
+    return reason as WebSurfaceProcessReason;
+  }
+  return reason === "unresponsive" ? "unresponsive" : "unknown";
+}
+
+function recordWebSurfaceEvidence(
+  surface: "desktop-shell" | "service-view",
+  state: WebSurfaceState,
+  overrides: Partial<WebSurfaceEvidenceV1> = {},
+): WebSurfaceEvidenceV1 {
+  const previous = webSurfaceEvidenceBySurface.get(surface) ?? null;
+  const evidence = sanitizeWebSurfaceEvidence({
+    schemaVersion: 1,
+    surface,
+    state,
+    originClass: surface === "desktop-shell"
+      ? (localDevUrl() ? "dev-loopback" : "desktop-file")
+      : "local-service",
+    readyState: previous?.readyState ?? "unknown",
+    netErrorClass: previous?.netErrorClass ?? "none",
+    processReason: previous?.processReason ?? "none",
+    bodyPresent: previous?.bodyPresent ?? null,
+    elementCountBucket: previous?.elementCountBucket ?? "unknown",
+    firstContentfulPaintObserved: previous?.firstContentfulPaintObserved ?? null,
+    ...(previous?.frontend ? { frontend: previous.frontend } : {}),
+    blockedResourceCounts: surface === "service-view"
+      ? blockedResourceCounts
+      : { script: 0, xhr: 0, websocket: 0, subframe: 0, other: 0 },
+    recoveryStage: previous?.recoveryStage ?? "none",
+    recoveryResult: previous?.recoveryResult ?? "none",
+    ...overrides,
+  });
+  if (!evidence) throw new Error("web-surface-evidence-invalid");
+  webSurfaceEvidenceBySurface.set(surface, evidence);
+  lastWebSurfaceEvidence = evidence;
+  return evidence;
+}
+
+function setWebSurfaceUiState(
+  state: WebSurfaceUiState["state"],
+  failureCode: string | null,
+  options: { recoveryAttempt?: number; canRecover?: boolean } = {},
+): WebSurfaceUiState {
+  webSurfaceUiState = {
+    surface: "service-view",
+    state,
+    failureCode,
+    recoveryAttempt: options.recoveryAttempt ?? webSurfaceUiState.recoveryAttempt,
+    canRecover: options.canRecover ?? !["loading", "recovering"].includes(state),
+    updatedAt: new Date().toISOString(),
+  };
+  send("desktop:webSurfaceState", webSurfaceUiState);
+  updateServiceVisibility();
+  return webSurfaceUiState;
+}
+
+function blockedResourceBucket(resourceType: string): keyof typeof blockedResourceCounts {
+  if (resourceType === "script") return "script";
+  if (resourceType === "xhr") return "xhr";
+  if (resourceType === "webSocket") return "websocket";
+  if (resourceType === "subFrame") return "subframe";
+  return "other";
+}
+
+function incrementBlockedResource(resourceType: string): void {
+  const bucket = blockedResourceBucket(resourceType);
+  blockedResourceCounts[bucket] = Math.min(1_000, blockedResourceCounts[bucket] + 1);
+}
+
+function serviceRecoveryTriggerForBlank(): DiagnosticTriggerCode {
+  return blockedResourceCounts.script > 0
+    || blockedResourceCounts.xhr > 0
+    || blockedResourceCounts.websocket > 0
+    || blockedResourceCounts.subframe > 0
+    ? "desktop.service-view.resource-policy-blocked"
+    : "desktop.service-view.blank-after-load";
 }
 
 async function trimAutomaticSupportBundles(directory: string): Promise<void> {
@@ -362,8 +716,22 @@ function writeAutomaticDiagnostic(
     || triggerCode === "settings.startup-failed"
   ) scopes.push("setup");
   if (triggerCode === "request-quality.threshold-breached") scopes.push("request-quality");
+  if (
+    triggerCode.startsWith("desktop.shell.")
+    || triggerCode.startsWith("desktop.service-view.")
+    || triggerCode === "desktop.gpu-process-gone"
+    || triggerCode === "desktop.webview-load-failed"
+  ) scopes.push("web-surface");
   for (const scope of scopes) {
     const previous = automaticDiagnosticSlots.get(scope);
+    const preserveInitialSurfaceFailure = scope === "web-surface"
+      && Boolean(previous?.path || previous?.task)
+      && (
+        Boolean(serviceRecoveryPromise || shellRecoveryPromise)
+        || triggerCode === "desktop.service-view.recovery-exhausted"
+        || triggerCode === "desktop.shell.recovery-exhausted"
+      );
+    if (preserveInitialSurfaceFailure) continue;
     automaticDiagnosticSlots.set(scope, { path: previous?.path ?? "", task });
   }
   void task.then((target) => {
@@ -425,24 +793,85 @@ async function persistSetupDiagnostic(
 }
 
 function setStatus(status: RuntimeStatus): void {
+  const serviceBecameReady = !currentStatus?.serviceReady && status.serviceReady;
+  const serviceBecameUnavailable = Boolean(currentStatus?.serviceReady && !status.serviceReady);
   currentStatus = status;
+  if (!status.serviceReady) {
+    if (serviceBecameUnavailable) {
+      serviceRuntimeEpoch += 1;
+      serviceReloadAfterRecoveryEpoch = null;
+      serviceNavigationToken = null;
+      webSurfaceRecoveryGate.reset("service-view");
+    }
+    serviceLoaded = false;
+    serviceNavigationGeneration += 1;
+    serviceNavigationToken = null;
+    clearServiceProbeTimers();
+    clearServiceNavigationTimer();
+    if (webSurfaceUiState.state !== "idle") {
+      setWebSurfaceUiState("idle", null, {
+        recoveryAttempt: webSurfaceUiState.recoveryAttempt,
+        canRecover: true,
+      });
+    }
+  }
   send("desktop:status", status);
+  updateServiceVisibility();
+  if (serviceBecameReady && serviceView && !quitCleanupStarted) {
+    if (serviceRecoveryPromise) serviceReloadAfterRecoveryEpoch = serviceRuntimeEpoch;
+    else void loadService(false).catch(() => undefined);
+  }
 }
 
 function layoutServiceView(): void {
-  if (!window || !serviceView) return;
-  const [width, height] = window.getContentSize();
-  serviceView.setBounds({
-    x: 0,
-    y: TOOLBAR_HEIGHT,
-    width,
-    height: Math.max(0, height - TOOLBAR_HEIGHT),
-  });
+  const host = window;
+  const view = serviceView;
+  if (!host || host.isDestroyed() || !view || ownerWebContentsDestroyed(view)) return;
+  try {
+    const [width, height] = host.getContentSize();
+    const display = Boolean(
+      serviceLoaded
+      && shellRendererReady
+      && !shellRecoveryPromise
+      && webSurfaceUiState.state === "ready"
+      && currentStatus.serviceReady
+      && !overlayVisible
+    );
+    // Keep a loading/recovering page attached and technically visible outside
+    // the host viewport. This prevents Chromium background throttling and
+    // visibility-gated SPA startup without covering the desktop status UI.
+    const warm = Boolean(
+      !display
+      && shellRendererReady
+      && !shellRecoveryPromise
+      && currentStatus.serviceReady
+      && ["loading", "recovering"].includes(webSurfaceUiState.state)
+    );
+    view.setBounds({
+      x: display ? 0 : width + 8,
+      y: TOOLBAR_HEIGHT,
+      width,
+      height: Math.max(0, height - TOOLBAR_HEIGHT),
+    });
+    view.setVisible(display || warm);
+  } catch {
+    // The host or child view can be disposed between the checks and the
+    // native bounds call during replacement or application shutdown.
+  }
 }
 
 function updateServiceVisibility(): void {
-  const visible = Boolean(serviceView && serviceLoaded && currentStatus.serviceReady && !overlayVisible);
-  serviceView?.setVisible(visible);
+  const visible = Boolean(
+    serviceView
+    && !ownerWebContentsDestroyed(serviceView)
+    && serviceLoaded
+    && shellRendererReady
+    && !shellRecoveryPromise
+    && webSurfaceUiState.state === "ready"
+    && currentStatus.serviceReady
+    && !overlayVisible,
+  );
+  layoutServiceView();
   send("desktop:viewState", visible);
 }
 
@@ -451,11 +880,7 @@ function localServiceOrigin(): string {
 }
 
 function isLocalServiceUrl(value: string): boolean {
-  try {
-    return new URL(value).origin === localServiceOrigin();
-  } catch {
-    return false;
-  }
+  return isSameLocalServiceOrigin(localServiceOrigin(), value);
 }
 
 function localDevUrl(): string | undefined {
@@ -498,14 +923,754 @@ function assertTrustedRenderer(event: Electron.IpcMainInvokeEvent): void {
   if (!isTrustedShellUrl(event.senderFrame?.url || "")) throw new Error("未授权的客户端页面");
 }
 
+function isCurrentServiceNavigation(
+  view: WebContentsView,
+  token: ServiceNavigationToken | null = serviceNavigationToken,
+): boolean {
+  return Boolean(
+    token
+    && view === serviceView
+    && !ownerWebContentsDestroyed(view)
+    && token === serviceNavigationToken
+    && token.generation === serviceNavigationGeneration,
+  );
+}
+
+function serializeServiceNavigation<T>(operation: () => Promise<T>): Promise<T> {
+  const run = serviceNavigationQueue.then(operation, operation);
+  serviceNavigationQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function loadServiceUrl(view: WebContentsView, url: string): Promise<void> {
+  const contents = liveOwnerWebContents(view);
+  if (quitCleanupStarted || !contents) {
+    throw new Error("desktop-service-navigation-cancelled");
+  }
+  const completed = await completesWithin(
+    contents.loadURL(url),
+    SERVICE_NAVIGATION_TIMEOUT_MS,
+  );
+  if (!completed) throw new Error("desktop-service-navigation-timeout");
+}
+
 async function loadService(force = false): Promise<void> {
   if (!serviceView || !currentStatus.serviceReady) return;
-  const url = settingsStore.get().serviceUrl;
-  if (!serviceLoaded || force || serviceView.webContents.getURL() !== url) {
-    serviceLoaded = false;
-    updateServiceVisibility();
-    await serviceView.webContents.loadURL(url);
+  if (serviceRecoveryPromise) {
+    serviceReloadAfterRecoveryEpoch = serviceRuntimeEpoch;
+    return;
   }
+  if (serviceLoadPromise) return serviceLoadPromise;
+  const operation = (async () => {
+    const url = settingsStore.get().serviceUrl;
+    const requestEpoch = serviceRuntimeEpoch;
+    const currentContents = liveOwnerWebContents(serviceView);
+    if (!serviceView || !currentContents) return;
+    const currentUrl = currentContents.getURL() || "";
+    const surfaceOwnsRetry = ["loading", "recovering", "blank", "failed"].includes(webSurfaceUiState.state)
+      && (currentUrl === "" || isLocalServiceUrl(currentUrl));
+    if (!force && surfaceOwnsRetry) return;
+    if (!serviceView || !currentStatus.serviceReady) return;
+    if (!serviceLoaded || force || !isLocalServiceUrl(currentUrl)) {
+      serviceLoaded = false;
+      setWebSurfaceUiState("loading", null, { canRecover: false });
+      recordWebSurfaceEvidence("service-view", "pending", {
+        readyState: "loading",
+        netErrorClass: "none",
+        processReason: "none",
+        recoveryStage: "none",
+        recoveryResult: "none",
+      });
+      const view = serviceView;
+      await serializeServiceNavigation(async () => {
+        if (
+          quitCleanupStarted
+          || view !== serviceView
+          || ownerWebContentsDestroyed(view)
+          || !currentStatus.serviceReady
+          || serviceRecoveryPromise
+          || requestEpoch !== serviceRuntimeEpoch
+          || settingsStore.get().serviceUrl !== url
+        ) return;
+        try {
+          await loadServiceUrl(view, url);
+        } catch (error) {
+          if (
+            !quitCleanupStarted
+            && view === serviceView
+            && currentStatus.serviceReady
+            && !serviceRecoveryPromise
+            && requestEpoch === serviceRuntimeEpoch
+            && settingsStore.get().serviceUrl === url
+            && webSurfaceUiState.state === "loading"
+          ) {
+            markServiceSurfaceFailure(
+              "desktop.service-view.navigation-failed",
+              "load-failed",
+              "desktop.service-view.navigation-failed",
+              { netErrorClass: "unknown" },
+            );
+          }
+          throw error;
+        }
+      });
+    }
+  })();
+  const tracked = operation.finally(() => {
+    if (serviceLoadPromise === tracked) serviceLoadPromise = null;
+  });
+  serviceLoadPromise = tracked;
+  return tracked;
+}
+
+function serviceRenderProbeScript(): string {
+  return `(() => {
+    const paints = performance.getEntriesByType("paint");
+    const isCurrentlyVisible = (element) => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) return false;
+      const viewportWidth = Math.max(document.documentElement?.clientWidth || 0, window.innerWidth || 0);
+      const viewportHeight = Math.max(document.documentElement?.clientHeight || 0, window.innerHeight || 0);
+      if (
+        viewportWidth <= 0
+        || viewportHeight <= 0
+        || rect.right <= 0
+        || rect.bottom <= 0
+        || rect.left >= viewportWidth
+        || rect.top >= viewportHeight
+      ) return false;
+      if (element.ownerSVGElement && element.tagName.toLowerCase() !== "svg") return false;
+      let current = element;
+      while (current) {
+        const style = getComputedStyle(current);
+        if (
+          style.display === "none"
+          || style.visibility === "hidden"
+          || style.visibility === "collapse"
+          || Number(style.opacity) === 0
+        ) return false;
+        current = current.parentElement;
+      }
+      return true;
+    };
+    const visibleRects = new Set();
+    let scannedElements = 0;
+    if (document.body) {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+      let current = walker.nextNode();
+      while (current && scannedElements < 1_000) {
+        scannedElements += 1;
+        const element = current;
+        if (isCurrentlyVisible(element)) {
+          const rect = element.getBoundingClientRect();
+          const left = Math.max(0, rect.left);
+          const top = Math.max(0, rect.top);
+          const right = Math.min(window.innerWidth, rect.right);
+          const bottom = Math.min(window.innerHeight, rect.bottom);
+          const rectKey = [left, top, right, bottom]
+            .map((value) => Math.round(value / 4))
+            .join(":");
+          visibleRects.add(rectKey);
+          if (visibleRects.size >= 5) break;
+        }
+        current = walker.nextNode();
+      }
+    }
+    const appRoot = document.getElementById("app");
+    const moduleScripts = Array.from(document.scripts).filter(
+      (script) => (script.getAttribute("type") || "").toLowerCase() === "module"
+    );
+    const sameOriginModuleScripts = moduleScripts.filter((script) => {
+      const source = (script.getAttribute("src") || "").trim();
+      return !source || (!source.startsWith("//") && !/^[a-z][a-z0-9+.-]*:/i.test(source));
+    });
+    const desktopSurfaceState = appRoot
+      && appRoot.childElementCount > 0
+      && visibleRects.size > 0
+      && ["ready", "fatal"].includes(appRoot.dataset.sub2apiDesktopSurface || "")
+      ? appRoot.dataset.sub2apiDesktopSurface
+      : null;
+    return {
+      readyState: document.readyState,
+      bodyPresent: Boolean(document.body),
+      elementCount: visibleRects.size,
+      firstContentfulPaintObserved: paints.some((entry) => entry.name === "first-contentful-paint"),
+      frontend: {
+        visibilityState: document.visibilityState,
+        viewportUsable: window.innerWidth > 0 && window.innerHeight > 0,
+        appRootPresent: Boolean(appRoot),
+        frameworkMountObserved: Boolean(appRoot && appRoot.__vue_app__),
+        appRootNodeCount: appRoot ? appRoot.childNodes.length : null,
+        appRootElementCount: appRoot ? appRoot.childElementCount : null,
+        moduleScriptCount: moduleScripts.length,
+        sameOriginModuleScriptCount: sameOriginModuleScripts.length,
+      },
+      desktopSurfaceState,
+    };
+  })()`;
+}
+
+async function probeServiceSurface(
+  view: WebContentsView,
+): Promise<ReturnType<typeof classifyRenderProbe> | null> {
+  if (ownerWebContentsDestroyed(view)) return null;
+  try {
+    const timeout = Symbol("service-render-probe-timeout");
+    const result = await Promise.race([
+      view.webContents.executeJavaScript(serviceRenderProbeScript(), false),
+      delay(SERVICE_RENDER_PROBE_TIMEOUT_MS).then(() => timeout),
+    ]);
+    return result === timeout ? null : classifyRenderProbe(result);
+  } catch {
+    return null;
+  }
+}
+
+function markServiceSurfaceHealthy(
+  probe: NonNullable<Awaited<ReturnType<typeof probeServiceSurface>>>,
+): void {
+  if (!currentStatus.serviceReady || quitCleanupStarted) return;
+  if (!serviceRecoveryPromise) webSurfaceRecoveryGate.reset("service-view");
+  serviceLoaded = true;
+  recordWebSurfaceEvidence("service-view", "healthy", {
+    readyState: probe.readyState,
+    bodyPresent: probe.bodyPresent,
+    elementCountBucket: probe.elementCountBucket,
+    firstContentfulPaintObserved: probe.firstContentfulPaintObserved,
+    ...(probe.frontend ? { frontend: probe.frontend } : {}),
+    netErrorClass: "none",
+    processReason: "none",
+    recoveryResult: webSurfaceEvidenceBySurface.get("service-view")?.recoveryResult === "pending"
+      ? "succeeded"
+      : "none",
+  });
+  setWebSurfaceUiState("ready", null, { canRecover: true });
+}
+
+async function validateServiceSurface(
+  view: WebContentsView,
+  navigationGeneration: number,
+  expectedProbeGeneration: number | null = null,
+  delays: readonly number[] = SERVICE_RENDER_PROBE_DELAYS_MS,
+): Promise<"healthy" | "blank" | "unavailable" | "stale"> {
+  let blankObservations = 0;
+  for (const waitMs of delays) {
+    await delay(waitMs);
+    if (
+      view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || navigationGeneration !== serviceNavigationGeneration
+      || (expectedProbeGeneration !== null && expectedProbeGeneration !== serviceProbeGeneration)
+    ) return "stale";
+    const probe = await probeServiceSurface(view);
+    if (
+      view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || navigationGeneration !== serviceNavigationGeneration
+      || (expectedProbeGeneration !== null && expectedProbeGeneration !== serviceProbeGeneration)
+    ) return "stale";
+    if (!probe) {
+      continue;
+    }
+    recordWebSurfaceEvidence("service-view", probe.state, {
+      readyState: probe.readyState,
+      bodyPresent: probe.bodyPresent,
+      elementCountBucket: probe.elementCountBucket,
+      firstContentfulPaintObserved: probe.firstContentfulPaintObserved,
+      ...(probe.frontend ? { frontend: probe.frontend } : {}),
+    });
+    if (probe.state === "healthy") {
+      markServiceSurfaceHealthy(probe);
+      return "healthy";
+    }
+    if (probe.state === "suspected-blank") blankObservations += 1;
+  }
+  if (blankObservations === delays.length) return "blank";
+  return "unavailable";
+}
+
+function scheduleServiceSurfaceValidation(
+  view: WebContentsView,
+  navigationGeneration: number,
+  source: "initial-load" | "in-page" | "periodic" = "initial-load",
+): void {
+  clearServiceProbeTimers();
+  const probeGeneration = serviceProbeGeneration;
+  const totalDelay = SERVICE_RENDER_PROBE_DELAYS_MS.reduce((sum, value) => sum + value, 0);
+  const timer = setTimeout(() => {
+    serviceProbeTimers = serviceProbeTimers.filter((candidate) => candidate !== timer);
+  }, totalDelay + 1_000);
+  serviceProbeTimers.push(timer);
+  void validateServiceSurface(view, navigationGeneration, probeGeneration).then((result) => {
+    if (
+      result === "healthy"
+      || result === "stale"
+      || probeGeneration !== serviceProbeGeneration
+      || view !== serviceView
+      || serviceRecoveryPromise
+      || !currentStatus.serviceReady
+    ) return;
+    if (result === "unavailable") {
+      markServiceSurfaceFailure(
+        "desktop.service-view.navigation-failed",
+        "load-failed",
+        "desktop.service-view.navigation-failed",
+      );
+      return;
+    }
+    serviceLoaded = false;
+    const triggerCode: DiagnosticTriggerCode = source === "initial-load"
+      ? serviceRecoveryTriggerForBlank()
+      : "desktop.service-view.blank-after-ready";
+    recordWebSurfaceEvidence("service-view", "suspected-blank", {
+      recoveryStage: "none",
+      recoveryResult: "none",
+    });
+    setWebSurfaceUiState("blank", triggerCode, { canRecover: true });
+    writeAutomaticDiagnostic(triggerCode);
+    void recoverServicePage(false);
+  }).catch(() => {
+    if (
+      quitCleanupStarted
+      || view !== serviceView
+      || serviceRecoveryPromise
+      || navigationGeneration !== serviceNavigationGeneration
+      || probeGeneration !== serviceProbeGeneration
+      || !currentStatus.serviceReady
+    ) return;
+    markServiceSurfaceFailure(
+      "desktop.service-view.navigation-failed",
+      "load-failed",
+      "desktop.service-view.navigation-failed",
+    );
+  });
+}
+
+async function probeShellSurface(
+  host: BrowserWindow,
+): Promise<ReturnType<typeof classifyRenderProbe> | null> {
+  if (host.isDestroyed() || ownerWebContentsDestroyed(host)) return null;
+  try {
+    const timeout = Symbol("shell-render-probe-timeout");
+    const result = await Promise.race([
+      host.webContents.executeJavaScript(serviceRenderProbeScript(), false),
+      delay(SERVICE_RENDER_PROBE_TIMEOUT_MS).then(() => timeout),
+    ]);
+    return result === timeout ? null : classifyShellRenderProbe(result);
+  } catch {
+    return null;
+  }
+}
+
+async function confirmShellSurfaceHealthy(
+  host: BrowserWindow,
+  hostGeneration: number,
+): Promise<boolean> {
+  for (const waitMs of SERVICE_RENDER_PROBE_DELAYS_MS) {
+    await delay(waitMs);
+    if (
+      quitCleanupStarted
+      || host !== window
+      || host.isDestroyed()
+      || hostGeneration !== shellGeneration
+      || !shellRendererReady
+    ) return false;
+    const probe = await probeShellSurface(host);
+    if (
+      quitCleanupStarted
+      || host !== window
+      || host.isDestroyed()
+      || hostGeneration !== shellGeneration
+      || !shellRendererReady
+    ) return false;
+    if (!probe) return false;
+    if (probe.state === "healthy") return true;
+  }
+  return false;
+}
+
+function requestShellSurfaceValidation(): void {
+  const host = window;
+  if (
+    shellSurfaceValidationPromise
+    || shellRecoveryPromise
+    || quitCleanupStarted
+    || !host
+    || host.isDestroyed()
+    || !shellRendererReady
+  ) return;
+  const hostGeneration = shellGeneration;
+  const validationGeneration = ++shellSurfaceValidationGeneration;
+  shellSurfaceValidationPromise = (async () => {
+    let blankObservations = 0;
+    let lastProbe: NonNullable<Awaited<ReturnType<typeof probeShellSurface>>> | null = null;
+    for (const waitMs of SERVICE_RENDER_PROBE_DELAYS_MS) {
+      await delay(waitMs);
+      if (
+        quitCleanupStarted
+        || shellRecoveryPromise
+        || host !== window
+        || host.isDestroyed()
+        || hostGeneration !== shellGeneration
+        || validationGeneration !== shellSurfaceValidationGeneration
+        || !shellRendererReady
+      ) return;
+      const probe = await probeShellSurface(host);
+      if (
+        quitCleanupStarted
+        || shellRecoveryPromise
+        || host !== window
+        || host.isDestroyed()
+        || hostGeneration !== shellGeneration
+        || validationGeneration !== shellSurfaceValidationGeneration
+        || !shellRendererReady
+      ) return;
+      if (!probe) return;
+      lastProbe = probe;
+      if (probe.state === "healthy") return;
+      if (probe.state === "suspected-blank") blankObservations += 1;
+    }
+    if (blankObservations !== SERVICE_RENDER_PROBE_DELAYS_MS.length || !lastProbe) return;
+    markShellSurfaceFailure("desktop.shell.blank-after-ready", "suspected-blank", {
+      readyState: lastProbe.readyState,
+      bodyPresent: lastProbe.bodyPresent,
+      elementCountBucket: lastProbe.elementCountBucket,
+      firstContentfulPaintObserved: lastProbe.firstContentfulPaintObserved,
+    });
+  })().finally(() => {
+    shellSurfaceValidationPromise = null;
+  });
+}
+
+function revalidateWebSurfaces(): void {
+  if (quitCleanupStarted) return;
+  const view = serviceView;
+  if (
+    view
+    && !ownerWebContentsDestroyed(view)
+    && serviceLoaded
+    && currentStatus.serviceReady
+    && webSurfaceUiState.state === "ready"
+    && !serviceRecoveryPromise
+  ) {
+    scheduleServiceSurfaceValidation(view, serviceNavigationGeneration, "periodic");
+  }
+  requestShellSurfaceValidation();
+}
+
+function startSurfaceRevalidationMonitor(): void {
+  if (surfaceRevalidationTimer) clearInterval(surfaceRevalidationTimer);
+  surfaceRevalidationTimer = setInterval(
+    revalidateWebSurfaces,
+    SURFACE_REVALIDATION_INTERVAL_MS,
+  );
+}
+
+function stopSurfaceRevalidationMonitor(): void {
+  if (surfaceRevalidationTimer) clearInterval(surfaceRevalidationTimer);
+  surfaceRevalidationTimer = null;
+  shellSurfaceValidationGeneration += 1;
+}
+
+function markServiceSurfaceFailure(
+  failureCode: string,
+  evidenceState: Extract<WebSurfaceState, "load-failed" | "process-gone" | "unresponsive">,
+  triggerCode: DiagnosticTriggerCode,
+  overrides: Partial<WebSurfaceEvidenceV1> = {},
+): void {
+  if (quitCleanupStarted) return;
+  if (!currentStatus.serviceReady) {
+    serviceLoaded = false;
+    if (webSurfaceUiState.state !== "idle") setWebSurfaceUiState("idle", null, { canRecover: true });
+    return;
+  }
+  clearServiceProbeTimers();
+  serviceLoaded = false;
+  serviceNavigationGeneration += 1;
+  serviceNavigationToken = null;
+  clearServiceNavigationTimer();
+  recordWebSurfaceEvidence("service-view", evidenceState, {
+    recoveryStage: "none",
+    recoveryResult: "none",
+    ...overrides,
+  });
+  setWebSurfaceUiState("failed", failureCode, { canRecover: true });
+  writeAutomaticDiagnostic(triggerCode);
+  void recoverServicePage(false);
+}
+
+function waitForServiceNavigation(
+  view: WebContentsView,
+  action: () => void | Promise<void>,
+): Promise<boolean> {
+  if (quitCleanupStarted || ownerWebContentsDestroyed(view)) return Promise.resolve(false);
+  return serializeServiceNavigation(() => new Promise<boolean>((resolve) => {
+    if (quitCleanupStarted || view !== serviceView || ownerWebContentsDestroyed(view)) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    let navigationStarted = false;
+    let expectedToken: ServiceNavigationToken | null = null;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        const contents = view.webContents;
+        if (contents) {
+          contents.removeListener("did-start-navigation", onStart);
+          contents.removeListener("will-redirect", onStart);
+          contents.removeListener("dom-ready", onReady);
+          contents.removeListener("did-finish-load", onReady);
+          contents.removeListener("did-fail-load", onFail);
+          contents.removeListener("destroyed", onDestroyed);
+        }
+      } catch {
+        // Electron may detach the view before the terminal callback runs.
+      }
+      resolve(value);
+    };
+    const onStart = (_event: Electron.Event, url: string, isInPlace: boolean, isMainFrame: boolean) => {
+      if (!isMainFrame || isInPlace || view !== serviceView) return;
+      if (!isLocalServiceUrl(url)) {
+        finish(false);
+        return;
+      }
+      // A same-origin redirect emits another main-frame start and advances the
+      // navigation token. Follow the newest local document in this serialized
+      // recovery operation instead of treating the redirect as a second load.
+      expectedToken = serviceNavigationToken;
+      navigationStarted = Boolean(expectedToken);
+    };
+    const onReady = () => {
+      if (
+        !navigationStarted
+        || !expectedToken
+        || !isCurrentServiceNavigation(view, expectedToken)
+      ) return;
+      finish(true);
+    };
+    const onDestroyed = () => finish(false);
+    const onFail = (
+      _event: Electron.Event,
+      code: number,
+      _description: string,
+      validatedUrl: string,
+      isMainFrame: boolean,
+    ) => {
+      if (
+        isMainFrame
+        && code !== -3
+        && navigationStarted
+        && expectedToken
+        && isCurrentServiceNavigation(view, expectedToken)
+        && (!validatedUrl || validatedUrl === expectedToken.url)
+      ) finish(false);
+    };
+    timer = setTimeout(() => finish(false), SERVICE_NAVIGATION_TIMEOUT_MS);
+    try {
+      const contents = view.webContents;
+      if (!contents) {
+        finish(false);
+        return;
+      }
+      contents.on("did-start-navigation", onStart);
+      contents.on("will-redirect", onStart);
+      contents.on("dom-ready", onReady);
+      contents.on("did-finish-load", onReady);
+      contents.on("did-fail-load", onFail);
+      contents.once("destroyed", onDestroyed);
+      const result = action();
+      if (result && typeof result.then === "function") void result.catch(() => finish(false));
+    } catch {
+      finish(false);
+    }
+  }));
+}
+
+async function nudgeServiceSpaRouter(view: WebContentsView): Promise<boolean> {
+  if (quitCleanupStarted || ownerWebContentsDestroyed(view)) return false;
+  try {
+    const timeout = Symbol("service-spa-route-nudge-timeout");
+    const result = await Promise.race([
+      view.webContents.executeJavaScript(serviceSpaRouteNudgeScript(), false),
+      delay(3_000).then(() => timeout),
+    ]);
+    return result === true;
+  } catch {
+    return false;
+  }
+}
+
+async function performServiceRecoveryStage(
+  stage: WebSurfaceRecoveryStage,
+  expectedRuntimeEpoch: number,
+): Promise<boolean> {
+  let replacement: ServiceViewReplacement | null = null;
+  try {
+    if (quitCleanupStarted || !currentStatus.serviceReady || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+    const view = serviceView;
+    if (!view || ownerWebContentsDestroyed(view)) return false;
+    let navigated = false;
+    let validationDelays: readonly number[] = SERVICE_RENDER_PROBE_DELAYS_MS;
+    if (stage === "spa-route-nudge") {
+      const nudged = await nudgeServiceSpaRouter(view);
+      if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+      navigated = nudged || await waitForServiceNavigation(
+        view,
+        () => view.webContents.loadURL(settingsStore.get().serviceUrl),
+      );
+      // A successful in-memory route nudge should settle quickly. If Vue was
+      // not mounted and the fallback had to reload the document, give that
+      // fresh frontend the full uninterrupted startup window again.
+      if (nudged) validationDelays = SERVICE_RECOVERY_PROBE_DELAYS_MS;
+      if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+    } else if (stage === "reload-ignoring-cache") {
+      navigated = await waitForServiceNavigation(view, () => view.webContents.reloadIgnoringCache());
+      if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+    } else if (stage === "recreate-service-view") {
+      if (quitCleanupStarted) return false;
+      if (expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+      const recreated = await recreateServiceView();
+      replacement = recreated && pendingServiceViewReplacement?.candidate === recreated
+        ? pendingServiceViewReplacement
+        : null;
+      if (quitCleanupStarted) return false;
+      if (!recreated || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+      navigated = await waitForServiceNavigation(
+        recreated,
+        () => recreated.webContents.loadURL(settingsStore.get().serviceUrl),
+      );
+      if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+    }
+    if (
+      quitCleanupStarted
+      || !currentStatus.serviceReady
+      || expectedRuntimeEpoch !== serviceRuntimeEpoch
+    ) return false;
+    const activeView = serviceView;
+    if (!navigated || !activeView || ownerWebContentsDestroyed(activeView)) return false;
+    const validation = await validateServiceSurface(
+      activeView,
+      serviceNavigationGeneration,
+      null,
+      validationDelays,
+    );
+    if (quitCleanupStarted || expectedRuntimeEpoch !== serviceRuntimeEpoch) return false;
+    const healthy = expectedRuntimeEpoch === serviceRuntimeEpoch
+      && currentStatus.serviceReady
+      && validation === "healthy";
+    if (replacement) {
+      if (healthy) replacement.commit();
+      else replacement.rollback();
+      replacement = null;
+    }
+    return healthy;
+  } finally {
+    if (replacement) replacement.rollback();
+  }
+}
+
+async function recoverServicePage(manual: boolean): Promise<WebSurfaceRecoveryResult> {
+  if (quitCleanupStarted) return { recovered: false, state: webSurfaceUiState };
+  if (serviceRecoveryPromise) return serviceRecoveryPromise;
+  if (manual) {
+    webSurfaceRecoveryGate.reset("service-view");
+  }
+  const recoveryEpoch = serviceRuntimeEpoch;
+  serviceRecoveryPromise = (async () => {
+    while (true) {
+      if (
+        quitCleanupStarted
+        || !currentStatus.serviceReady
+        || recoveryEpoch !== serviceRuntimeEpoch
+      ) {
+        return { recovered: false, state: webSurfaceUiState };
+      }
+      const decision = webSurfaceRecoveryGate.acquire("service-view");
+      if (decision.kind === "deduplicated") {
+        return { recovered: false, state: webSurfaceUiState };
+      }
+      if (decision.kind === "exhausted") {
+        serviceLoaded = false;
+        recordWebSurfaceEvidence("service-view", "suspected-blank", {
+          recoveryStage: "exhausted",
+          recoveryResult: "exhausted",
+        });
+        setWebSurfaceUiState(
+          webSurfaceUiState.state === "blank" ? "blank" : "failed",
+          "desktop.service-view.recovery-exhausted",
+          { recoveryAttempt: decision.attempt, canRecover: true },
+        );
+        writeAutomaticDiagnostic("desktop.service-view.recovery-exhausted");
+        return { recovered: false, state: webSurfaceUiState };
+      }
+
+      if (
+        quitCleanupStarted
+        || !currentStatus.serviceReady
+        || recoveryEpoch !== serviceRuntimeEpoch
+      ) {
+        webSurfaceRecoveryGate.complete("service-view", decision.leaseId, "failed");
+        if (!currentStatus.serviceReady && webSurfaceUiState.state === "recovering") {
+          setWebSurfaceUiState("idle", null, { canRecover: true });
+        }
+        return { recovered: false, state: webSurfaceUiState };
+      }
+      serviceLoaded = false;
+      setWebSurfaceUiState("recovering", webSurfaceUiState.failureCode, {
+        recoveryAttempt: decision.attempt,
+        canRecover: false,
+      });
+      recordWebSurfaceEvidence("service-view", "pending", {
+        recoveryStage: decision.stage,
+        recoveryResult: "pending",
+      });
+      const recovered = await performServiceRecoveryStage(decision.stage, recoveryEpoch).catch(() => false);
+      if (
+        quitCleanupStarted
+        || !currentStatus.serviceReady
+        || recoveryEpoch !== serviceRuntimeEpoch
+      ) {
+        webSurfaceRecoveryGate.complete("service-view", decision.leaseId, "failed");
+        if (!currentStatus.serviceReady && webSurfaceUiState.state === "recovering") {
+          setWebSurfaceUiState("idle", null, { canRecover: true });
+        }
+        return { recovered: false, state: webSurfaceUiState };
+      }
+      webSurfaceRecoveryGate.complete(
+        "service-view",
+        decision.leaseId,
+        recovered ? "succeeded" : "failed",
+      );
+      if (recovered) {
+        recordWebSurfaceEvidence("service-view", "healthy", {
+          recoveryStage: decision.stage,
+          recoveryResult: "succeeded",
+        });
+        serviceLoaded = true;
+        setWebSurfaceUiState("ready", null, {
+          recoveryAttempt: decision.attempt,
+          canRecover: true,
+        });
+        return { recovered: true, state: webSurfaceUiState };
+      }
+      recordWebSurfaceEvidence("service-view", "suspected-blank", {
+        recoveryStage: decision.stage,
+        recoveryResult: "failed",
+      });
+    }
+  })().finally(() => {
+    serviceRecoveryPromise = null;
+    const shouldReload = serviceReloadAfterRecoveryEpoch === serviceRuntimeEpoch
+      && currentStatus.serviceReady
+      && !quitCleanupStarted;
+    serviceReloadAfterRecoveryEpoch = null;
+    if (shouldReload) void loadService(false).catch(() => undefined);
+  });
+  return serviceRecoveryPromise;
 }
 
 async function isPortOpen(port: number): Promise<boolean> {
@@ -547,7 +1712,8 @@ async function upstreamFetch(input: URL | RequestInfo, init?: RequestInit): Prom
 }
 
 async function authenticatedServiceFetch(input: URL | RequestInfo, init?: RequestInit): Promise<Response> {
-  if (!serviceView || serviceView.webContents.isDestroyed()) throw new Error("Sub2API 登录会话尚未创建");
+  const contents = liveOwnerWebContents(serviceView);
+  if (!serviceView || !contents) throw new Error("Sub2API 登录会话尚未创建");
   const target = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
   if (target.origin !== localServiceOrigin()) throw new Error("请求质量检测仅允许访问当前本机 Sub2API");
   if ((init?.method ?? "GET").toUpperCase() !== "GET") throw new Error("请求质量检测只允许 GET");
@@ -596,7 +1762,7 @@ async function authenticatedServiceFetch(input: URL | RequestInfo, init?: Reques
         return { status: response.status, statusText: "", contentType, tooLarge: false, body: new TextDecoder().decode(bytes) };
       });
   })()`;
-  const result = await serviceView.webContents.executeJavaScript(script, true) as {
+  const result = await contents.executeJavaScript(script, true) as {
     status: number;
     statusText: string;
     contentType: string;
@@ -613,9 +1779,10 @@ async function authenticatedServiceFetch(input: URL | RequestInfo, init?: Reques
 }
 
 async function collectAccountHealthCounts(): Promise<unknown> {
-  if (!serviceView || serviceView.webContents.isDestroyed()) throw new Error("Sub2API 登录会话尚未创建");
+  const contents = liveOwnerWebContents(serviceView);
+  if (!serviceView || !contents) throw new Error("Sub2API 登录会话尚未创建");
   if (!currentStatus.serviceReady) throw new Error("Sub2API 本机服务尚未就绪");
-  return serviceView.webContents.executeJavaScript(`(async () => {
+  return contents.executeJavaScript(`(async () => {
     const token = globalThis.localStorage?.getItem("auth_token") || "";
     const headers = { Accept: "application/json" };
     if (token) headers.Authorization = "Bearer " + token;
@@ -1270,7 +2437,7 @@ async function applyActionResult(
     await settingsStore.completeSetup();
     startHealthMonitor();
   }
-  if (result.status.serviceReady) await loadService(forceReload);
+  if (result.status.serviceReady) void loadService(forceReload).catch(() => undefined);
   else updateServiceVisibility();
   return result;
 }
@@ -1999,6 +3166,16 @@ function supportSetupSummary(): Record<string, unknown> {
   };
 }
 
+function supportWebSurfaceEvidence(triggerCode: DiagnosticTriggerCode): WebSurfaceEvidenceV1 | null {
+  if (triggerCode.startsWith("desktop.service-view.") || triggerCode === "desktop.webview-load-failed") {
+    return webSurfaceEvidenceBySurface.get("service-view") ?? null;
+  }
+  if (triggerCode.startsWith("desktop.shell.") || triggerCode === "desktop.gpu-process-gone") {
+    return webSurfaceEvidenceBySurface.get("desktop-shell") ?? null;
+  }
+  return lastWebSurfaceEvidence;
+}
+
 function supportBundleInput(
   triggerCode: DiagnosticTriggerCode,
   incidentOverride: IncidentSnapshotV2 | null = lastIncidentSnapshot,
@@ -2033,6 +3210,10 @@ function supportBundleInput(
     || triggerCode === "setup.journal-corrupt"
     || triggerCode === "setup.runtime-error"
     || triggerCode === "settings.startup-failed";
+  const webSurfaceTriggered = triggerCode.startsWith("desktop.service-view.")
+    || triggerCode.startsWith("desktop.shell.")
+    || triggerCode === "desktop.webview-load-failed"
+    || triggerCode === "desktop.gpu-process-gone";
   const setupFailure = setupTriggered
     ? lastSetupDiagnosticFailure ?? (nativeSetupJournal?.lastFailure
       ? resolveSetupFailure(nativeSetupJournal.lastFailure.code, {
@@ -2052,13 +3233,13 @@ function supportBundleInput(
     ? lastRuntimeSelfCheckEvidence
     : null;
   const setupRuntimeUpdatedAt = Date.parse(currentStatus.updatedAt);
-  const setupRuntime = setupTriggered
+  const capturedRuntime = (setupTriggered || webSurfaceTriggered)
     && Number.isFinite(setupRuntimeUpdatedAt)
     && now >= setupRuntimeUpdatedAt
     && now - setupRuntimeUpdatedAt <= API_OBSERVATION_FRESHNESS_MS
     ? { status: currentStatus, networkMode: settingsStore.get().networkMode }
     : null;
-  const runtimeEvidence = selfCheckRuntime ?? setupRuntime;
+  const runtimeEvidence = selfCheckRuntime ?? capturedRuntime;
   const selfCheckWindows = evidenceSelfCheckId && lastWindowsPrerequisiteSelfCheckId === evidenceSelfCheckId
     ? lastWindowsPrerequisiteInventory
     : null;
@@ -2072,8 +3253,8 @@ function supportBundleInput(
   const windowsEvidence = selfCheckWindows ?? setupWindows;
   const runtimeObservedAt = selfCheckRuntime
     ? evidenceSelfCheck?.finishedAt ?? selfCheckRuntime.status.updatedAt
-    : setupRuntime
-      ? setupRuntime.status.updatedAt
+    : capturedRuntime
+      ? capturedRuntime.status.updatedAt
       : selfCheckPreflight
         ? evidenceSelfCheck?.finishedAt ?? null
         : selfCheckWindows || setupWindows
@@ -2084,6 +3265,21 @@ function supportBundleInput(
     : null;
   const useSelfCheckFault = triggerCode === "self-check.degraded"
     || triggerCode === "diagnostic.manual-export";
+  const webSurfaceEvidence = supportWebSurfaceEvidence(triggerCode);
+  const frontendEvidence = webSurfaceEvidence?.frontend;
+  const frontendEmpty = Boolean(
+    webSurfaceTriggered
+    && webSurfaceEvidence?.surface === "service-view"
+    && webSurfaceEvidence.state === "suspected-blank"
+    && webSurfaceEvidence.readyState === "complete"
+    && webSurfaceEvidence.netErrorClass === "none"
+    && webSurfaceEvidence.processReason === "none"
+    && webSurfaceEvidence.elementCountBucket === "0"
+    && webSurfaceEvidence.blockedResourceCounts.script === 0
+    && frontendEvidence?.appRootPresent === true
+    && frontendEvidence.moduleScriptCountBucket !== "0"
+    && frontendEvidence.moduleScriptCountBucket !== "unknown"
+  );
   const fault = reportConversationDiagnosis ? {
     faultLayer: reportConversationDiagnosis.faultLayer || reportConversationDiagnosis.primaryLayer,
     code: reportConversationDiagnosis.faultCode || reportConversationDiagnosis.code,
@@ -2095,6 +3291,12 @@ function supportBundleInput(
   } : setupFailure ? {
     faultLayer: setupFailure.layer,
     code: setupFailure.code,
+    confidence: "high",
+  } : frontendEmpty ? {
+    faultLayer: "sub2api-service",
+    code: frontendEvidence?.frameworkMountObserved
+      ? "sub2api.frontend.router-empty"
+      : "sub2api.frontend.bootstrap-empty",
     confidence: "high",
   } : {
     faultLayer: trigger.layer,
@@ -2124,7 +3326,9 @@ function supportBundleInput(
     "run-full-self-check",
     ...(fault.faultLayer === "wsl" || fault.faultLayer === "windows-wsl" ? ["repair-wsl"] : []),
     ...(fault.faultLayer === "docker" || fault.faultLayer === "docker-compose" || fault.faultLayer === "containers" ? ["restart-docker-engine"] : []),
-    ...(fault.faultLayer === "service-http" || fault.faultLayer === "sub2api-service" ? ["restart-sub2api"] : []),
+    ...(!frontendEmpty && (fault.faultLayer === "service-http" || fault.faultLayer === "sub2api-service")
+      ? ["restart-sub2api"]
+      : []),
     ...(fault.faultLayer === "proxy-local" || fault.faultLayer === "proxy-egress" || fault.faultLayer === "proxy-network" ? ["retest-proxy"] : []),
     ...(fault.faultLayer === "auth-ops" || fault.faultLayer === "authentication" ? ["sign-in-admin"] : []),
     ...(fault.faultLayer === "account-pool" ? ["review-account-pool"] : []),
@@ -2135,8 +3339,10 @@ function supportBundleInput(
     generatedAt: new Date().toISOString(),
     triggerCode: trigger.code,
     triggerLayer: trigger.layer,
-    incidentKind: reportConversationDiagnosis?.incidentKind || (setupFailure ? "setup-failure" : trigger.code),
-    reasonCode: setupFailure?.code || trigger.code,
+    incidentKind: reportConversationDiagnosis?.incidentKind
+      || (setupFailure ? "setup-failure" : frontendEmpty ? "sub2api-frontend-render" : trigger.code),
+    reasonCode: setupFailure?.code
+      || (frontendEmpty ? String(fault.code) : trigger.code),
     fault,
     diagnosis: reportConversationDiagnosis,
     selfCheck: evidenceSelfCheck,
@@ -2169,6 +3375,7 @@ function supportBundleInput(
     } : null,
     accountHealth: evidenceAccountHealth,
     incident: evidenceIncident,
+    webSurface: webSurfaceEvidence,
     verifiedUpdateCandidate: verifiedRelease ? {
       tag: verifiedRelease.tag,
       commit: verifiedRelease.commit,
@@ -2328,7 +3535,7 @@ async function monitorRuntime(): Promise<void> {
 
     setStatus(result.status);
     observeOperationWarning(result.status);
-    if (result.status.serviceReady) await loadService(false);
+    if (result.status.serviceReady) void loadService(false).catch(() => undefined);
     else updateServiceVisibility();
 
     const unhealthy = result.exitCode !== 0
@@ -2383,8 +3590,765 @@ function requestSetupCloseAfterCurrentStep(): void {
   } satisfies ManagerEvent);
 }
 
-async function createWindow(): Promise<void> {
-  window = new BrowserWindow({
+async function openDiagnosticDirectoryNative(): Promise<void> {
+  if (!settingsStore) return;
+  const directory = path.join(settingsStore.dataDir, "diagnostics");
+  await fs.mkdir(directory, { recursive: true });
+  const error = await shell.openPath(directory);
+  if (error) throw new Error(error);
+}
+
+function installApplicationMenu(): void {
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: "界面",
+      submenu: [
+        {
+          label: "恢复 Sub2API 页面（保留登录）",
+          accelerator: "F5",
+          click: () => void recoverServicePage(true),
+        },
+        {
+          label: "重新加载客户端界面",
+          accelerator: "CommandOrControl+Shift+R",
+          click: () => void recoverShellSurface(true),
+        },
+        { type: "separator" },
+        {
+          label: "打开维修包目录",
+          accelerator: "CommandOrControl+Shift+D",
+          click: () => void openDiagnosticDirectoryNative().catch(() => undefined),
+        },
+        { type: "separator" },
+        { role: "quit", label: "退出" },
+      ],
+    },
+    {
+      label: "编辑",
+      submenu: [
+        { role: "undo", label: "撤销" },
+        { role: "redo", label: "重做" },
+        { type: "separator" },
+        { role: "cut", label: "剪切" },
+        { role: "copy", label: "复制" },
+        { role: "paste", label: "粘贴" },
+        { role: "selectAll", label: "全选" },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function serviceSessionProxyConfiguration(): {
+  fingerprint: string;
+  config: Electron.ProxyConfig;
+} {
+  const settings = settingsStore.get();
+  if (settings.networkMode !== "clash") {
+    return {
+      fingerprint: "direct",
+      config: { mode: "direct" },
+    };
+  }
+  return {
+    fingerprint: `clash:${settings.proxyPort}`,
+    config: {
+      mode: "fixed_servers",
+      proxyRules: `127.0.0.1:${settings.proxyPort}`,
+      proxyBypassRules: "<local>",
+    },
+  };
+}
+
+function configureServiceSessionProxy(serviceSession: Electron.Session): Promise<void> {
+  const { fingerprint, config } = serviceSessionProxyConfiguration();
+  const previousTask = serviceSessionProxyQueues.get(serviceSession) || Promise.resolve();
+  const task = previousTask.catch(() => undefined).then(async () => {
+    const previousFingerprint = serviceSessionProxyFingerprints.get(serviceSession) || "";
+    if (fingerprint === previousFingerprint) return;
+    await serviceSession.setProxy(config);
+    serviceSessionProxyFingerprints.set(serviceSession, fingerprint);
+    if (previousFingerprint) await serviceSession.closeAllConnections();
+  });
+  serviceSessionProxyQueues.set(serviceSession, task);
+  return task.finally(() => {
+    if (serviceSessionProxyQueues.get(serviceSession) === task) {
+      serviceSessionProxyQueues.delete(serviceSession);
+    }
+  });
+}
+
+function activeServiceWebContentsId(): number | null {
+  const view = serviceView;
+  if (!view || ownerWebContentsDestroyed(view)) return null;
+  try {
+    return view.webContents.id;
+  } catch {
+    return null;
+  }
+}
+
+function sameServiceDocumentUrl(left: string, right: string): boolean {
+  try {
+    return new URL(left).href === new URL(right).href;
+  } catch {
+    return false;
+  }
+}
+
+function commitPendingServiceDocumentPolicy(webContentsId: number, documentUrl: string): boolean {
+  const pending = pendingServiceDocumentPolicies.get(webContentsId);
+  if (
+    !pending
+    || serviceMainFrameRequestIds.get(webContentsId) !== pending.requestId
+    || !sameServiceDocumentUrl(pending.documentUrl, documentUrl)
+  ) return false;
+  if (pending.policy) serviceDocumentPolicies.set(webContentsId, pending.policy);
+  else serviceDocumentPolicies.delete(webContentsId);
+  pendingServiceDocumentPolicies.delete(webContentsId);
+  return true;
+}
+
+async function configureServiceSession(view: WebContentsView): Promise<void> {
+  const serviceSession = view.webContents.session;
+  await configureServiceSessionProxy(serviceSession);
+  if (configuredServiceSessions.has(serviceSession)) return;
+
+  serviceSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  serviceSession.setPermissionCheckHandler(() => false);
+  serviceSession.webRequest.onHeadersReceived(
+    { urls: ["http://*/*", "https://*/*"] },
+    (details, callback) => {
+      try {
+        if (
+          details.resourceType === "mainFrame"
+          && details.webContentsId !== undefined
+          && isLocalServiceUrl(details.url)
+          && serviceMainFrameRequestIds.get(details.webContentsId) === details.id
+        ) {
+          const headers = readContentSecurityPolicyHeaders(details.responseHeaders);
+          const intermediateRedirect = details.statusCode >= 300
+            && details.statusCode < 400
+            && details.statusCode !== 304;
+          if (!intermediateRedirect) {
+            // A 304 without an explicit CSP cannot prove that this process
+            // previously verified the cached representation. Keep the desktop
+            // gate closed; the bounded recovery path will retry without cache.
+            const policy = (
+              (details.statusCode === 304 || (details.statusCode >= 200 && details.statusCode < 300))
+              && headers.length > 0
+            )
+              ? createServiceDocumentPolicy(details.url, headers)
+              : null;
+            pendingServiceDocumentPolicies.set(details.webContentsId, {
+              requestId: details.id,
+              documentUrl: details.url,
+              policy,
+            });
+          }
+        }
+      } catch {
+        if (
+          details.webContentsId !== undefined
+          && serviceMainFrameRequestIds.get(details.webContentsId) === details.id
+        ) {
+          pendingServiceDocumentPolicies.set(details.webContentsId, {
+            requestId: details.id,
+            documentUrl: details.url,
+            policy: null,
+          });
+        }
+      } finally {
+        callback({});
+      }
+    },
+  );
+  serviceSession.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
+    (details, callback) => {
+      let cancelled = true;
+      try {
+        const localMainFrame = details.resourceType === "mainFrame" && isLocalServiceUrl(details.url);
+        if (localMainFrame && details.webContentsId !== undefined) {
+          // Bind response metadata to this exact request. Keep the currently
+          // committed document policy until a final local response replaces
+          // it, because an aborted navigation leaves the old page running.
+          serviceMainFrameRequestIds.set(details.webContentsId, details.id);
+          pendingServiceDocumentPolicies.delete(details.webContentsId);
+        }
+        const allowed = details.resourceType === "mainFrame"
+          ? localMainFrame
+          : shouldAllowServiceResource({
+            serviceUrl: settingsStore.get().serviceUrl,
+            requestUrl: details.url,
+            resourceType: details.resourceType,
+            documentPolicy: details.webContentsId === undefined
+              ? null
+              : pendingServiceDocumentPolicies.has(details.webContentsId)
+                ? pendingServiceDocumentPolicies.get(details.webContentsId)?.policy
+                : serviceDocumentPolicies.get(details.webContentsId),
+          });
+        cancelled = !allowed;
+        if (cancelled && details.webContentsId === activeServiceWebContentsId()) {
+          incrementBlockedResource(details.resourceType);
+        }
+      } catch {
+        cancelled = true;
+      } finally {
+        callback({ cancel: cancelled });
+      }
+    },
+  );
+  configuredServiceSessions.add(serviceSession);
+}
+
+function attachServiceViewEvents(view: WebContentsView): void {
+  const viewWebContentsId = view.webContents.id;
+  const acceptCurrentMainDocument = (readyState: "interactive" | "complete") => {
+    const token = serviceNavigationToken;
+    if (!token || !isCurrentServiceNavigation(view, token)) return;
+    if (!commitPendingServiceDocumentPolicy(viewWebContentsId, token.url)) return;
+    const navigationGeneration = token.generation;
+    clearServiceNavigationTimer();
+    recordWebSurfaceEvidence("service-view", "pending", {
+      readyState,
+      netErrorClass: "none",
+      processReason: "none",
+    });
+    if (!serviceRecoveryPromise) {
+      if (navigationGeneration !== serviceNavigationGeneration) return;
+      scheduleServiceSurfaceValidation(view, navigationGeneration, "initial-load");
+    }
+  };
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (isLocalServiceUrl(url)) {
+      void serializeServiceNavigation(async () => {
+    if (quitCleanupStarted || serviceRecoveryPromise || view !== serviceView || ownerWebContentsDestroyed(view)) return;
+        await loadServiceUrl(view, url);
+      }).catch(() => undefined);
+    }
+    else openExternalUrl(url);
+    return { action: "deny" };
+  });
+  view.webContents.on("will-navigate", (event, url) => {
+    if (!isLocalServiceUrl(url)) {
+      event.preventDefault();
+      openExternalUrl(url);
+    }
+  });
+  view.webContents.on("will-redirect", (event, url, isInPlace, isMainFrame) => {
+    if (!isLocalServiceUrl(url)) {
+      event.preventDefault();
+      openExternalUrl(url);
+      return;
+    }
+    const token = serviceNavigationToken;
+    if (
+      isMainFrame
+      && !isInPlace
+      && token
+      && isCurrentServiceNavigation(view, token)
+    ) {
+      serviceNavigationToken = { ...token, url };
+    }
+  });
+  view.webContents.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
+    if (isInPlace || !isMainFrame || view !== serviceView || ownerWebContentsDestroyed(view)) return;
+    serviceNavigationGeneration += 1;
+    const token: ServiceNavigationToken = {
+      generation: serviceNavigationGeneration,
+      url,
+      startedAt: Date.now(),
+    };
+    serviceNavigationToken = token;
+    const navigationGeneration = token.generation;
+    clearServiceNavigationTimer();
+    serviceNavigationTimer = setTimeout(() => {
+      serviceNavigationTimer = null;
+      if (
+        quitCleanupStarted
+        || !isCurrentServiceNavigation(view, token)
+      ) return;
+      markServiceSurfaceFailure(
+        "desktop.service-view.navigation-failed",
+        "load-failed",
+        "desktop.service-view.navigation-failed",
+        { netErrorClass: "timeout" },
+      );
+    }, SERVICE_NAVIGATION_TIMEOUT_MS);
+    clearServiceProbeTimers();
+    blockedResourceCounts = { script: 0, xhr: 0, websocket: 0, subframe: 0, other: 0 };
+    serviceLoaded = false;
+    setWebSurfaceUiState(
+      serviceRecoveryPromise ? "recovering" : "loading",
+      webSurfaceUiState.failureCode,
+      { canRecover: false },
+    );
+    recordWebSurfaceEvidence("service-view", "pending", {
+      readyState: "loading",
+      netErrorClass: "none",
+      processReason: "none",
+      recoveryResult: serviceRecoveryPromise ? "pending" : "none",
+    });
+  });
+  view.webContents.on("dom-ready", () => acceptCurrentMainDocument("interactive"));
+  view.webContents.on("did-finish-load", () => acceptCurrentMainDocument("complete"));
+  view.webContents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
+    if (
+      !isMainFrame
+      || view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || !serviceLoaded
+      || webSurfaceUiState.state !== "ready"
+      || serviceRecoveryPromise
+    ) return;
+    scheduleServiceSurfaceValidation(view, serviceNavigationGeneration, "in-page");
+  });
+  view.webContents.on(
+    "did-fail-load",
+    (_event, code, _description, validatedUrl, isMainFrame) => {
+      const token = serviceNavigationToken;
+      if (!isMainFrame || !token || !isCurrentServiceNavigation(view, token)) return;
+      if (validatedUrl && validatedUrl !== token.url) return;
+      pendingServiceDocumentPolicies.delete(viewWebContentsId);
+      if (code === -3) return;
+      clearServiceNavigationTimer();
+      markServiceSurfaceFailure(
+        "desktop.service-view.navigation-failed",
+        "load-failed",
+        "desktop.service-view.navigation-failed",
+        { netErrorClass: classifyNetError(code) },
+      );
+    },
+  );
+  view.webContents.on("destroyed", () => {
+    serviceDocumentPolicies.delete(viewWebContentsId);
+    pendingServiceDocumentPolicies.delete(viewWebContentsId);
+    serviceMainFrameRequestIds.delete(viewWebContentsId);
+    // A renderer target can disappear without render-process-gone (for
+    // example, when an external debugger closes an about:blank target). Keep
+    // the active view identity check so retired candidates do not start a
+    // second recovery transaction.
+    if (view !== serviceView || quitCleanupStarted || expectedServiceViewRetirements.has(view)) return;
+    markServiceSurfaceFailure(
+      "desktop.service-view.renderer-gone",
+      "process-gone",
+      "desktop.service-view.renderer-gone",
+      { processReason: "abnormal-exit" },
+    );
+  });
+  view.webContents.on("render-process-gone", (_event, details) => {
+    if (
+      view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || expectedServiceViewRetirements.has(view)
+    ) return;
+    clearServiceNavigationTimer();
+    markServiceSurfaceFailure(
+      "desktop.service-view.renderer-gone",
+      "process-gone",
+      "desktop.service-view.renderer-gone",
+      { processReason: classifyProcessReason(details.reason) },
+    );
+  });
+  view.webContents.on("unresponsive", () => {
+    if (
+      view !== serviceView
+      || ownerWebContentsDestroyed(view)
+      || expectedServiceViewRetirements.has(view)
+      || serviceUnresponsiveTimer
+    ) return;
+    serviceUnresponsiveTimer = setTimeout(() => {
+      serviceUnresponsiveTimer = null;
+      if (
+        view !== serviceView
+        || ownerWebContentsDestroyed(view)
+        || expectedServiceViewRetirements.has(view)
+      ) return;
+      markServiceSurfaceFailure(
+        "desktop.service-view.unresponsive",
+        "unresponsive",
+        "desktop.service-view.unresponsive",
+        { processReason: "unresponsive" },
+      );
+    }, SHELL_UNRESPONSIVE_GRACE_MS);
+  });
+  view.webContents.on("responsive", () => {
+    if (view !== serviceView || ownerWebContentsDestroyed(view)) return;
+    if (serviceUnresponsiveTimer) clearTimeout(serviceUnresponsiveTimer);
+    serviceUnresponsiveTimer = null;
+  });
+}
+
+async function createServiceViewForWindow(host: BrowserWindow): Promise<WebContentsView> {
+  if (quitCleanupStarted) throw new Error("desktop-service-view-recovery-cancelled");
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: SERVICE_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  try {
+    if (!(await completesWithin(
+      configureServiceSession(view),
+      SERVICE_NAVIGATION_TIMEOUT_MS,
+    ))) {
+      throw new Error("desktop-service-session-timeout");
+    }
+    if (quitCleanupStarted) throw new Error("desktop-service-view-recovery-cancelled");
+    attachServiceViewEvents(view);
+    host.contentView.addChildView(view);
+    view.setVisible(false);
+    return view;
+  } catch (error) {
+    try {
+    closeServiceView(view);
+    } catch {
+      // The view may already be disposed while session setup is unwinding.
+    }
+    throw error;
+  }
+}
+
+async function recreateServiceView(): Promise<WebContentsView | null> {
+  if (quitCleanupStarted) return null;
+  const host = window;
+  if (!host || host.isDestroyed()) return null;
+  pendingServiceViewReplacement?.rollback();
+  pendingServiceViewReplacement = null;
+  clearServiceNavigationTimer();
+  clearServiceProbeTimers();
+  if (serviceUnresponsiveTimer) clearTimeout(serviceUnresponsiveTimer);
+  serviceUnresponsiveTimer = null;
+  const previous = serviceView;
+  const previousLoaded = serviceLoaded;
+  if (previous && !ownerWebContentsDestroyed(previous)) {
+    try {
+      previous.setVisible(false);
+    } catch {
+      // A view can be detached while the renderer process is shutting down.
+    }
+  }
+  serviceView = null;
+  serviceLoaded = false;
+  serviceNavigationGeneration += 1;
+  serviceNavigationToken = null;
+  const restorePrevious = () => {
+    if (
+      quitCleanupStarted
+      || host !== window
+      || host.isDestroyed()
+      || !previous
+      || ownerWebContentsDestroyed(previous)
+    ) return;
+    serviceView = previous;
+    serviceLoaded = previousLoaded;
+    layoutServiceView();
+    updateServiceVisibility();
+  };
+  const disposeCandidate = (candidate: WebContentsView) => {
+    if (ownerWebContentsDestroyed(candidate)) return;
+    try {
+      host.contentView.removeChildView(candidate);
+    } catch {
+      // The candidate may already have been detached during shutdown.
+    }
+    closeServiceView(candidate);
+  };
+  try {
+    const next = await createServiceViewForWindow(host);
+    if (quitCleanupStarted || host !== window || host.isDestroyed()) {
+      disposeCandidate(next);
+      restorePrevious();
+      return null;
+    }
+    let settled = false;
+    const commitReplacement = () => {
+      if (settled) return;
+      settled = true;
+      if (pendingServiceViewReplacement?.candidate === next) pendingServiceViewReplacement = null;
+      if (previous && previous !== next) disposeCandidate(previous);
+    };
+    const rollbackReplacement = () => {
+      if (settled) return;
+      settled = true;
+      if (pendingServiceViewReplacement?.candidate === next) pendingServiceViewReplacement = null;
+      if (serviceView === next) {
+        restorePrevious();
+        if (serviceView === next) {
+          serviceView = null;
+          serviceLoaded = false;
+          updateServiceVisibility();
+        }
+      }
+      serviceNavigationGeneration += 1;
+      serviceNavigationToken = null;
+      clearServiceNavigationTimer();
+      clearServiceProbeTimers();
+      disposeCandidate(next);
+    };
+    pendingServiceViewReplacement = {
+      candidate: next,
+      commit: commitReplacement,
+      rollback: rollbackReplacement,
+    };
+    serviceView = next;
+    layoutServiceView();
+    return next;
+  } catch {
+    restorePrevious();
+    return null;
+  }
+}
+
+function armShellRendererReadyWatchdog(
+  host: BrowserWindow,
+  generation: number,
+  readyState: "loading" | "complete",
+): void {
+  clearShellReadyTimer();
+  shellReadyTimer = setTimeout(() => {
+    shellReadyTimer = null;
+    if (host !== window || host.isDestroyed() || generation !== shellGeneration || shellRendererReady) return;
+    markShellSurfaceFailure("desktop.shell.ready-timeout", "suspected-blank", {
+      readyState,
+    });
+  }, SHELL_RENDERER_READY_TIMEOUT_MS);
+}
+
+async function waitForShellRendererReady(host: BrowserWindow, generation: number): Promise<boolean> {
+  const deadline = Date.now() + SHELL_RENDERER_READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (host.isDestroyed() || host !== window || generation !== shellGeneration) return false;
+    if (shellRendererReady) return true;
+    await delay(100);
+  }
+  return false;
+}
+
+function markShellSurfaceFailure(
+  triggerCode: Extract<
+    DiagnosticTriggerCode,
+    | "desktop.shell.load-failed"
+    | "desktop.shell.renderer-gone"
+    | "desktop.shell.unresponsive"
+    | "desktop.shell.ready-timeout"
+    | "desktop.shell.blank-after-ready"
+  >,
+  state: Extract<WebSurfaceState, "load-failed" | "process-gone" | "unresponsive" | "suspected-blank">,
+  overrides: Partial<WebSurfaceEvidenceV1> = {},
+): void {
+  if (quitCleanupStarted) return;
+  shellSurfaceValidationGeneration += 1;
+  recordWebSurfaceEvidence("desktop-shell", state, {
+    recoveryStage: "none",
+    recoveryResult: "none",
+    ...overrides,
+  });
+  writeAutomaticDiagnostic(triggerCode);
+  void recoverShellSurface(false);
+}
+
+async function showShellRecoveryDialog(): Promise<void> {
+  const result = await dialog.showMessageBox({
+    type: "error",
+    title: "Sub2API Desktop 页面恢复",
+    message: "客户端界面暂时无法显示",
+    detail: "Sub2API 服务和数据没有被重启或修改。你可以再次创建客户端界面，或打开维修包目录交给新的 AI 分析。",
+    buttons: ["再次创建客户端界面", "打开维修包目录", "稍后"],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (result.response === 0) {
+    webSurfaceRecoveryGate.reset("desktop-shell");
+    setTimeout(() => void recoverShellSurface(true), 0);
+  } else if (result.response === 1) {
+    await openDiagnosticDirectoryNative().catch(() => undefined);
+  }
+}
+
+async function recoverShellSurface(manual: boolean): Promise<boolean> {
+  if (quitCleanupStarted) return false;
+  if (shellRecoveryPromise) return shellRecoveryPromise;
+  if (manual) {
+    shellRecoveryDialogWindowStartedAt = null;
+    webSurfaceRecoveryGate.reset("desktop-shell");
+  }
+  shellRecoveryPromise = (async () => {
+    while (true) {
+      if (quitCleanupStarted) return false;
+      const decision = webSurfaceRecoveryGate.acquire("desktop-shell");
+      if (decision.kind === "deduplicated") return false;
+      if (decision.kind === "exhausted") {
+        recordWebSurfaceEvidence("desktop-shell", "suspected-blank", {
+          recoveryStage: "exhausted",
+          recoveryResult: "exhausted",
+        });
+        writeAutomaticDiagnostic("desktop.shell.recovery-exhausted");
+        if (shellRecoveryDialogWindowStartedAt !== decision.windowStartedAt) {
+          shellRecoveryDialogWindowStartedAt = decision.windowStartedAt;
+          void showShellRecoveryDialog().catch(() => undefined);
+        }
+        return false;
+      }
+
+      if (quitCleanupStarted) {
+        webSurfaceRecoveryGate.complete("desktop-shell", decision.leaseId, "failed");
+        return false;
+      }
+      recordWebSurfaceEvidence("desktop-shell", "pending", {
+        recoveryStage: decision.stage,
+        recoveryResult: "pending",
+      });
+      let recovered = false;
+      if (decision.stage === "reload-shell") {
+        const host = window;
+        if (!quitCleanupStarted && host && !host.isDestroyed()) {
+          shellRendererReady = false;
+          updateServiceVisibility();
+          const generation = shellGeneration;
+          try {
+            host.webContents.reloadIgnoringCache();
+            const rendererReady = await waitForShellRendererReady(host, generation);
+            recovered = rendererReady && await confirmShellSurfaceHealthy(host, generation);
+          } catch {
+            recovered = false;
+          }
+        }
+      } else if (decision.stage === "recreate-shell") {
+        const previous = window;
+        try {
+          if (quitCleanupStarted) throw new Error("desktop-shell-recovery-cancelled");
+          const replacement = previous && !previous.isDestroyed() ? previous : null;
+          const created = await createWindow(replacement);
+          recovered = replacement ? true : await confirmShellSurfaceHealthy(created, shellGeneration);
+        } catch {
+          recovered = false;
+        }
+      }
+      if (quitCleanupStarted) {
+        webSurfaceRecoveryGate.complete("desktop-shell", decision.leaseId, "failed");
+        return false;
+      }
+      webSurfaceRecoveryGate.complete(
+        "desktop-shell",
+        decision.leaseId,
+        recovered ? "succeeded" : "failed",
+      );
+      if (recovered) {
+        recordWebSurfaceEvidence("desktop-shell", "healthy", {
+          readyState: "complete",
+          recoveryStage: decision.stage,
+          recoveryResult: "succeeded",
+        });
+        return true;
+      }
+    }
+  })().finally(() => {
+    shellRecoveryPromise = null;
+    updateServiceVisibility();
+  });
+  return shellRecoveryPromise;
+}
+
+function attachShellEvents(host: BrowserWindow, generation: number): void {
+  host.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  host.webContents.on("will-navigate", (event, url) => {
+    if (!isTrustedShellUrl(url)) event.preventDefault();
+  });
+  host.webContents.on("did-start-loading", () => {
+    if (host !== window) return;
+    shellSurfaceValidationGeneration += 1;
+    shellRendererReady = false;
+    recordWebSurfaceEvidence("desktop-shell", "pending", {
+      readyState: "loading",
+      netErrorClass: "none",
+      processReason: "none",
+    });
+    updateServiceVisibility();
+    armShellRendererReadyWatchdog(host, generation, "loading");
+  });
+  host.webContents.on("did-finish-load", () => {
+    if (host !== window || ownerWebContentsDestroyed(host)) return;
+    recordWebSurfaceEvidence("desktop-shell", "pending", {
+      readyState: "complete",
+      netErrorClass: "none",
+      processReason: "none",
+    });
+    armShellRendererReadyWatchdog(host, generation, "complete");
+  });
+  host.webContents.on(
+    "did-fail-load",
+    (_event, code, _description, _validatedUrl, isMainFrame) => {
+      if (!isMainFrame || host !== window || ownerWebContentsDestroyed(host)) return;
+      if (code === -3) return;
+      host.show();
+      markShellSurfaceFailure("desktop.shell.load-failed", "load-failed", {
+        netErrorClass: classifyNetError(code),
+      });
+    },
+  );
+  host.webContents.on("destroyed", () => {
+    // The BrowserWindow can retain its JS wrapper after the renderer target
+    // has gone away. Recover only if this is still the visible shell.
+    if (host !== window || quitCleanupStarted || expectedShellRetirements.has(host)) return;
+    markShellSurfaceFailure("desktop.shell.renderer-gone", "process-gone", {
+      processReason: "abnormal-exit",
+    });
+  });
+  host.webContents.on("render-process-gone", (_event, details) => {
+    if (
+      host !== window
+      || ownerWebContentsDestroyed(host)
+      || expectedShellRetirements.has(host)
+    ) return;
+    markShellSurfaceFailure("desktop.shell.renderer-gone", "process-gone", {
+      processReason: classifyProcessReason(details.reason),
+    });
+  });
+  host.webContents.on("unresponsive", () => {
+    if (
+      host !== window
+      || ownerWebContentsDestroyed(host)
+      || expectedShellRetirements.has(host)
+      || shellUnresponsiveTimer
+    ) return;
+    shellUnresponsiveTimer = setTimeout(() => {
+      shellUnresponsiveTimer = null;
+      if (
+        host !== window
+        || ownerWebContentsDestroyed(host)
+        || expectedShellRetirements.has(host)
+      ) return;
+      markShellSurfaceFailure("desktop.shell.unresponsive", "unresponsive", {
+        processReason: "unresponsive",
+      });
+    }, SHELL_UNRESPONSIVE_GRACE_MS);
+  });
+  host.webContents.on("responsive", () => {
+    if (host !== window || ownerWebContentsDestroyed(host)) return;
+    if (shellUnresponsiveTimer) clearTimeout(shellUnresponsiveTimer);
+    shellUnresponsiveTimer = null;
+  });
+}
+
+async function createWindow(replaceWindow: BrowserWindow | null = null): Promise<BrowserWindow> {
+  if (quitCleanupStarted) throw new Error("desktop-shell-recovery-cancelled");
+  shellSurfaceValidationGeneration += 1;
+  const replacementTransaction = Boolean(replaceWindow && !replaceWindow.isDestroyed());
+  const previousWindow = window;
+  const previousView = serviceView;
+  const previousServiceLoaded = serviceLoaded;
+  const previousGeneration = shellGeneration;
+  const previousRendererReady = shellRendererReady;
+  clearShellReadyTimer();
+  if (shellUnresponsiveTimer) clearTimeout(shellUnresponsiveTimer);
+  shellUnresponsiveTimer = null;
+  const host = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 800,
@@ -2401,87 +4365,153 @@ async function createWindow(): Promise<void> {
       sandbox: true,
     },
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, url) => {
-    if (!isTrustedShellUrl(url)) event.preventDefault();
-  });
-
-  serviceView = new WebContentsView({
-    webPreferences: {
-      partition: "persist:sub2api-web",
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  window.contentView.addChildView(serviceView);
-  serviceView.setVisible(false);
-  layoutServiceView();
-  window.on("resize", layoutServiceView);
-
-  const serviceSession = serviceView.webContents.session;
-  await serviceSession.setProxy({ mode: "direct" });
-  serviceSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  serviceSession.setPermissionCheckHandler(() => false);
-  serviceSession.webRequest.onBeforeRequest(
-    { urls: ["http://*/*", "https://*/*"] },
-    (details, callback) => {
-      callback({
-        cancel: BLOCKED_CROSS_ORIGIN_RESOURCE_TYPES.has(details.resourceType) && !isLocalServiceUrl(details.url),
-      });
-    },
-  );
-  serviceView.webContents.setWindowOpenHandler(({ url }) => {
-    if (isLocalServiceUrl(url)) void serviceView?.webContents.loadURL(url);
-    else openExternalUrl(url);
-    return { action: "deny" };
-  });
-  serviceView.webContents.on("will-navigate", (event, url) => {
-    if (!isLocalServiceUrl(url)) {
-      event.preventDefault();
-      openExternalUrl(url);
-    }
-  });
-  serviceView.webContents.on("will-redirect", (event, url) => {
-    if (!isLocalServiceUrl(url)) {
-      event.preventDefault();
-      openExternalUrl(url);
-    }
-  });
-  serviceView.webContents.on("did-finish-load", () => {
-    serviceLoaded = true;
-    updateServiceVisibility();
-  });
-  serviceView.webContents.on("did-fail-load", (_event, code, description) => {
-    if (code === -3) return;
+  const generation = ++shellGeneration;
+  if (replacementTransaction && replaceWindow) {
+    replacementSourceWindow = replaceWindow;
+    replacementSourceGeneration = generation;
+  }
+  window = host;
+  shellRendererReady = false;
+  attachShellEvents(host, generation);
+  let view: WebContentsView | null = null;
+  try {
+    view = await createServiceViewForWindow(host);
+    if (quitCleanupStarted) throw new Error("desktop-shell-recovery-cancelled");
+    if (host !== window || host.isDestroyed()) throw new Error("desktop-shell-replaced-during-create");
+    serviceView = view;
     serviceLoaded = false;
-    updateServiceVisibility();
-    send("desktop:event", { type: "error", message: `原网页加载失败: ${description}` } satisfies ManagerEvent);
-    writeAutomaticDiagnostic("desktop.webview-load-failed");
-  });
+    layoutServiceView();
+    host.on("resize", () => {
+      if (host === window) layoutServiceView();
+    });
+    host.on("focus", () => {
+      if (host === window) revalidateWebSurfaces();
+    });
+    host.once("ready-to-show", () => {
+      if (!host.isDestroyed()) host.show();
+    });
+    const capturedView = view;
+    host.on("close", (event) => {
+      if (
+        host === replacementSourceWindow
+        && !recreatingShell
+        && !quitCleanupStarted
+        && !quitCleanupComplete
+      ) {
+        event.preventDefault();
+        return;
+      }
+      if (host !== window || recreatingShell) {
+        markShellRetiringForHostClose(host);
+        markServiceViewRetiringForHostClose(host, capturedView);
+        return;
+      }
+      if (!activeAction || ["status", "logs"].includes(activeAction) || quitCleanupStarted) {
+        markShellRetiringForHostClose(host);
+        markServiceViewRetiringForHostClose(host, capturedView);
+        return;
+      }
+      event.preventDefault();
+      if (activeAction === "setup") {
+        requestSetupCloseAfterCurrentStep();
+        return;
+      }
+      host.show();
+      send("desktop:event", {
+        type: "warning",
+        message: `正在执行 ${activeAction}，完成前不会退出客户端`,
+      } satisfies ManagerEvent);
+    });
+    host.on("closed", () => {
+      try {
+        closeServiceView(capturedView);
+      } catch {
+        // Closing a child after the host has gone away is best effort.
+      }
+      if (serviceView === capturedView) serviceView = null;
+      if (window === host) window = null;
+    });
 
-  const devUrl = localDevUrl();
-  if (devUrl) await window.loadURL(devUrl);
-  else await window.loadFile(path.join(__dirname, "..", "dist-renderer", "index.html"));
-  window.once("ready-to-show", () => window?.show());
-  window.on("close", (event) => {
-    if (!activeAction || ["status", "logs"].includes(activeAction) || quitCleanupStarted) return;
-    event.preventDefault();
-    if (activeAction === "setup") {
-      requestSetupCloseAfterCurrentStep();
-      return;
+    const devUrl = localDevUrl();
+    let shellLoadRejected = false;
+    const shellLoad = (
+      devUrl
+        ? host.loadURL(devUrl)
+        : host.loadFile(path.join(__dirname, "..", "dist-renderer", "index.html"))
+    ).catch(() => {
+      shellLoadRejected = true;
+      throw new Error("desktop-shell-load-rejected");
+    });
+    const shellLoadCompleted = await completesWithin(
+      shellLoad,
+      SERVICE_NAVIGATION_TIMEOUT_MS,
+    );
+    if (!shellLoadCompleted && host === window && !host.isDestroyed() && !quitCleanupStarted) {
+      markShellSurfaceFailure("desktop.shell.load-failed", "load-failed", {
+        netErrorClass: shellLoadRejected ? "unknown" : "timeout",
+      });
     }
-    window?.show();
-    send("desktop:event", {
-      type: "warning",
-      message: `正在执行 ${activeAction}，完成前不会退出客户端`,
-    } satisfies ManagerEvent);
-  });
-  window.on("closed", () => {
-    serviceView?.webContents.close();
-    serviceView = null;
-    window = null;
-  });
+    if (!host.isDestroyed()) host.show();
+    if (quitCleanupStarted) throw new Error("desktop-shell-recovery-cancelled");
+
+    if (replacementTransaction) {
+      const replacementReady = await waitForShellRendererReady(host, generation);
+      if (quitCleanupStarted) throw new Error("desktop-shell-recovery-cancelled");
+      const replacementHealthy = replacementReady
+        && await confirmShellSurfaceHealthy(host, generation);
+      if (!replacementHealthy) throw new Error("desktop-shell-replacement-not-healthy");
+      if (replacementSourceGeneration === generation) {
+        replacementSourceWindow = null;
+        replacementSourceGeneration = null;
+      }
+      recreatingShell = true;
+      try {
+        if (replaceWindow && replaceWindow !== host) destroyShell(replaceWindow);
+      } finally {
+        recreatingShell = false;
+      }
+    }
+    if (currentStatus.serviceReady) void loadService(false).catch(() => undefined);
+    return host;
+  } catch (error) {
+    clearShellReadyTimer();
+    if (replacementSourceWindow === replaceWindow && replacementSourceGeneration === generation) {
+      replacementSourceWindow = null;
+      replacementSourceGeneration = null;
+    }
+    const rollbackWindow = previousWindow && !previousWindow.isDestroyed() ? previousWindow : null;
+    const rollbackView = rollbackWindow
+      && previousView
+      && !ownerWebContentsDestroyed(previousView)
+      ? previousView
+      : null;
+    const transactionStillCurrent = window === host || (window === null && shellGeneration === generation);
+    if (transactionStillCurrent) {
+      window = rollbackWindow;
+      serviceView = rollbackView;
+      serviceLoaded = Boolean(rollbackView && previousServiceLoaded);
+      shellGeneration = previousGeneration;
+      shellRendererReady = Boolean(rollbackWindow && previousRendererReady);
+    }
+    if (view && !ownerWebContentsDestroyed(view)) {
+      try {
+        host.contentView.removeChildView(view);
+      } catch {
+        // The failed host may already have detached the view.
+      }
+      closeServiceView(view);
+    }
+    if (!host.isDestroyed()) {
+      recreatingShell = true;
+      try {
+        destroyShell(host);
+      } finally {
+        recreatingShell = false;
+      }
+    }
+    updateServiceVisibility();
+    throw error;
+  }
 }
 
 function registerIpc(): void {
@@ -2492,7 +4522,16 @@ function registerIpc(): void {
     appVersion: app.getVersion(),
     settings,
     status: currentStatus,
-    serviceVisible: Boolean(serviceLoaded && currentStatus.serviceReady && !overlayVisible),
+    serviceVisible: Boolean(
+      serviceView
+      && !ownerWebContentsDestroyed(serviceView)
+      && serviceLoaded
+      && shellRendererReady
+      && webSurfaceUiState.state === "ready"
+      && currentStatus.serviceReady
+      && !overlayVisible
+    ),
+    webSurface: webSurfaceUiState,
     safeTestMode: SAFE_TEST_MODE,
     firstRun: settingsStore.isFirstRun(),
     settingsRecovered: settingsStore.wasRecovered(),
@@ -2535,6 +4574,12 @@ function registerIpc(): void {
       "settings.save-failed",
       () => wasFirstRun ? settingsStore.saveDraft(validated) : settingsStore.save(validated),
     );
+    const serviceConfigurationChanged = previous.serviceUrl !== saved.serviceUrl || previous.distro !== saved.distro;
+    const serviceSessionNetworkChanged = previous.networkMode !== saved.networkMode
+      || previous.proxyPort !== saved.proxyPort;
+    const servicePageConfigurationChanged = serviceConfigurationChanged || serviceSessionNetworkChanged;
+    const staleServiceRecovery = servicePageConfigurationChanged ? serviceRecoveryPromise : null;
+    const staleServiceLoad = servicePageConfigurationChanged ? serviceLoadPromise : null;
     if (
       previous.networkMode !== saved.networkMode
       || previous.proxyPort !== saved.proxyPort
@@ -2550,12 +4595,55 @@ function registerIpc(): void {
         message: `Clash Mixed 端口已从 ${previous.proxyPort} 改为 ${saved.proxyPort}；请执行“启动 / 恢复链路”应用并复测，客户端不会自动重建容器`,
       } satisfies ManagerEvent);
     }
-    if (previous.serviceUrl !== saved.serviceUrl || previous.distro !== saved.distro) {
+    if (servicePageConfigurationChanged) {
+      serviceRuntimeEpoch += 1;
+      serviceReloadAfterRecoveryEpoch = null;
+      serviceNavigationGeneration += 1;
+      serviceNavigationToken = null;
+      clearServiceNavigationTimer();
+      serviceDocumentPolicies.clear();
+      pendingServiceDocumentPolicies.clear();
+      serviceMainFrameRequestIds.clear();
       incidentGate.reset();
+      webSurfaceRecoveryGate.reset("service-view");
+      clearServiceProbeTimers();
+      webSurfaceUiState = {
+        surface: "service-view",
+        state: "idle",
+        failureCode: null,
+        recoveryAttempt: 0,
+        canRecover: true,
+        updatedAt: new Date().toISOString(),
+      };
       lastIncidentSnapshot = null;
       lastAccountHealth = null;
       lastSelfCheck = null;
       requestQualityState = { ...requestQualityState, status: "idle", message: "等待新环境的聚合请求质量检测" };
+    }
+    if (serviceSessionNetworkChanged) {
+      await staleServiceRecovery?.catch(() => undefined);
+      await staleServiceLoad?.catch(() => undefined);
+      const activeView = serviceView;
+      if (activeView && !ownerWebContentsDestroyed(activeView)) {
+        try {
+          await configureServiceSessionProxy(activeView.webContents.session);
+        } catch {
+          saved = await (wasFirstRun ? settingsStore.saveDraft({
+            ...saved,
+            networkMode: previous.networkMode,
+            proxyPort: previous.proxyPort,
+          }) : settingsStore.save({
+            ...saved,
+            networkMode: previous.networkMode,
+            proxyPort: previous.proxyPort,
+          }));
+          await configureServiceSessionProxy(activeView.webContents.session).catch(() => undefined);
+          send("desktop:event", {
+            type: "warning",
+            message: "网页网络设置应用失败，已恢复原网络模式和 Clash 端口；当前 Sub2API 服务和容器没有重建",
+          } satisfies ManagerEvent);
+        }
+      }
     }
     if (
       previous.serviceUrl !== saved.serviceUrl
@@ -2606,6 +4694,13 @@ function registerIpc(): void {
     if (!saved.autoStart) healthRecoverySuppressed = true;
     else if (wasFirstRun || !previous.autoStart || previous.distro !== saved.distro) healthRecoverySuppressed = false;
     if (!settingsStore.isFirstRun()) startHealthMonitor();
+    if (servicePageConfigurationChanged && currentStatus.serviceReady && !quitCleanupStarted) {
+      await staleServiceRecovery?.catch(() => undefined);
+      await staleServiceLoad?.catch(() => undefined);
+      if (!quitCleanupStarted && currentStatus.serviceReady) {
+        await loadService(true).catch(() => undefined);
+      }
+    }
     return { settings: saved, startup, preflight: lastPreflight };
   });
   ipcMain.handle("desktop:run", (event, action: ActionResult["action"]) => {
@@ -2620,7 +4715,50 @@ function registerIpc(): void {
   });
   ipcMain.handle("desktop:reloadService", (event) => {
     assertTrustedRenderer(event);
-    return loadService(true);
+    return recoverServicePage(true).then(() => undefined);
+  });
+  ipcMain.handle("desktop:rendererReady", (event, stateValue?: unknown) => {
+    assertTrustedRenderer(event);
+    if (!window || event.sender !== window.webContents) throw new Error("desktop-shell-generation-mismatch");
+    if (stateValue !== undefined && stateValue !== "ready" && stateValue !== "fatal") {
+      throw new Error("desktop-renderer-state-invalid");
+    }
+    shellRendererReady = true;
+    clearShellReadyTimer();
+    if (stateValue === "fatal") {
+      markShellSurfaceFailure("desktop.shell.load-failed", "load-failed", {
+        processReason: "launch-failed",
+      });
+      updateServiceVisibility();
+      return;
+    }
+    if (!shellRecoveryPromise) {
+      webSurfaceRecoveryGate.reset("desktop-shell");
+      recordWebSurfaceEvidence("desktop-shell", "healthy", {
+        readyState: "complete",
+        netErrorClass: "none",
+        processReason: "none",
+        recoveryResult: "none",
+      });
+      setTimeout(() => {
+        if (!quitCleanupStarted && window && event.sender === window.webContents) {
+          requestShellSurfaceValidation();
+        }
+      }, 0);
+    }
+    updateServiceVisibility();
+  });
+  ipcMain.handle("desktop:safeTestCloseWindow", (event) => {
+    assertTrustedRenderer(event);
+    if (!SAFE_TEST_MODE) throw new Error("desktop-safe-test-only");
+    const host = window;
+    setTimeout(() => {
+      if (host && !host.isDestroyed()) host.close();
+    }, 0);
+  });
+  ipcMain.handle("desktop:recoverServicePage", (event) => {
+    assertTrustedRenderer(event);
+    return recoverServicePage(true);
   });
   ipcMain.handle("desktop:officialRelease", (event, force: boolean) => {
     assertTrustedRenderer(event);
@@ -2693,17 +4831,20 @@ function registerIpc(): void {
   });
   ipcMain.handle("desktop:exportDiagnosticReport", async (event, scope: unknown = "latest") => {
     assertTrustedRenderer(event);
-    if (scope !== "latest" && scope !== "conversation" && scope !== "setup" && scope !== "request-quality") {
+    if (
+      scope !== "latest"
+      && scope !== "conversation"
+      && scope !== "setup"
+      && scope !== "request-quality"
+      && scope !== "web-surface"
+    ) {
       throw new Error("不支持的维修包范围");
     }
     return exportSupportBundle(scope);
   });
   ipcMain.handle("desktop:openDiagnosticDirectory", async (event) => {
     assertTrustedRenderer(event);
-    const directory = path.join(settingsStore.dataDir, "diagnostics");
-    await fs.mkdir(directory, { recursive: true });
-    const error = await shell.openPath(directory);
-    if (error) throw new Error(error);
+    await openDiagnosticDirectoryNative();
   });
   ipcMain.handle("desktop:requestQuality", (event) => {
     assertTrustedRenderer(event);
@@ -2748,7 +4889,9 @@ async function boot(): Promise<void> {
     currentStatus.message = availableDistros.length ? "请完成首次设置" : "未检测到 WSL 发行版";
   }
   registerIpc();
+  installApplicationMenu();
   await createWindow();
+  startSurfaceRevalidationMonitor();
   await restartObservationGateway();
 
   const settings = settingsStore.get();
@@ -2792,13 +4935,26 @@ app.on("before-quit", (event) => {
     window?.show();
     return;
   }
-  if (quitCleanupComplete || !keepalive) return;
+  if (quitCleanupComplete || !keepalive) {
+    replacementSourceWindow = null;
+    replacementSourceGeneration = null;
+    return;
+  }
   event.preventDefault();
   if (quitCleanupStarted) return;
   quitCleanupStarted = true;
+  pendingServiceViewReplacement?.rollback();
+  pendingServiceViewReplacement = null;
+  replacementSourceWindow = null;
+  replacementSourceGeneration = null;
   clearRecoveryTimer();
   clearHealthMonitor();
   clearSetupAccountMonitor();
+  clearServiceProbeTimers();
+  clearServiceNavigationTimer();
+  clearShellReadyTimer();
+  clearSurfaceUnresponsiveTimers();
+  stopSurfaceRevalidationMonitor();
   void Promise.all([
     keepalive.stop(),
     observationGateway?.stop().catch(() => undefined) ?? Promise.resolve(),
@@ -2825,4 +4981,16 @@ else {
   });
 }
 
-app.on("window-all-closed", () => app.quit());
+app.on("child-process-gone", (_event, details) => {
+  if (details.type !== "GPU" || quitCleanupStarted) return;
+  recordWebSurfaceEvidence("desktop-shell", "process-gone", {
+    processReason: classifyProcessReason(details.reason),
+    recoveryStage: "none",
+    recoveryResult: "none",
+  });
+  writeAutomaticDiagnostic("desktop.gpu-process-gone");
+});
+
+app.on("window-all-closed", () => {
+  if (!recreatingShell) app.quit();
+});
